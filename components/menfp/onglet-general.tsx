@@ -79,11 +79,12 @@ function CarteLogo({ parametres, onChange }: { parametres: Parametres; onChange:
   const logo = parametres.logoMinistere
 
   async function choisir(e: React.ChangeEvent<HTMLInputElement>) {
-    const fichiers = e.target.files
+    // Copie indépendante : remettre `value` à vide vide aussi la FileList du champ.
+    const fichiers = Array.from(e.target.files ?? [])
     e.target.value = ""
     setErreurControle(null)
     setRefus(null)
-    if (!fichiers || fichiers.length === 0) return
+    if (fichiers.length === 0) return setErreurControle("Aucun fichier reçu, réessayez.")
     if (fichiers.length > 1) return setErreurControle("Choisissez un seul fichier.")
     const fichier = fichiers[0]
     if (!TYPES_LOGO.includes(fichier.type)) return setErreurControle("Format refusé : PNG ou JPEG seulement.")
