@@ -9,7 +9,7 @@
  * Note : utilise forwardSetCookie pour propager connect.sid du backend
  * vers le browser (sinon la session ne serait pas créée côté client).
  *
- * SEC-A07-001 : rate limit anti brute-force (5 essais / 15 min / IP)
+ * SEC-A07-001 : rate limit anti brute-force (30 connexions / 15 min / IP)
  *
  * Le serveur limite lui aussi les tentatives de connexion, par identifiant et
  * par adresse : l'adresse du visiteur lui est transmise (X-Forwarded-For), et
@@ -26,7 +26,7 @@ import {
 
 export async function POST(request: NextRequest) {
   // ─── Rate limit anti brute-force (SEC-A07-001) ───────────────────
-  // Limite : 5 tentatives / 15 min / IP. Au-delà → 429 + Retry-After.
+  // Limite : 30 connexions / 15 min / IP. Au-delà → 429 + Retry-After.
   // Note : reset au redémarrage du serveur (acceptable, voir lib/rate-limit.ts).
   const ip = getClientIp(request.headers);
   const limitCheck = checkRateLimit(ip, RATE_LIMITS.login);
