@@ -10,9 +10,13 @@
  *
  * La garde est relue à chaque changement de page : une fiche enseignant
  * désactivée par l'administration retire le rôle dès la requête suivante (le
- * serveur répond alors 403 à /me, getMe rend null → /login?expired=1).
+ * serveur répond alors 403 à /me → /login?expired=1).
+ *
+ * Lot A (2026-12-28) : la garde de session (components/session) protège la
+ * saisie ; un réseau coupé au changement de page garde la page affichée (Q9),
+ * une session expirée verrouille l'onglet au lieu de quitter la page.
  */
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LockIcon, LogOutIcon, UserIcon } from "lucide-react";
@@ -28,9 +32,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SchoolLogo } from "@/components/school/school-logo";
 import { ProfileDialog } from "@/components/school/profile-dialog";
-import { getMe, logout, type AuthUser } from "@/lib/data/auth-data";
-import { ACCUEIL_ENSEIGNANT, decisionDeGarde, libelleDuRole } from "@/lib/garde/espace";
+import { lireMoi, logout, type AuthUser } from "@/lib/data/auth-data";
+import { ACCUEIL_ENSEIGNANT, decisionApresLecture, libelleDuRole } from "@/lib/garde/espace";
 import { appliquerRedirection } from "@/lib/garde/redirection";
+import { annoncerDeconnexion, signalerExpiration } from "@/lib/session/gestionnaire";
+import { GardeDeSession } from "@/components/session/garde-de-session";
 import { cn } from "@/lib/utils";
 
 type Onglet = "profile" | "password";
@@ -58,24 +64,40 @@ export function TeacherLayoutShell({ children }: { children: React.ReactNode }) 
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [injoignable, setInjoignable] = useState(false);
+  const [essai, setEssai] = useState(0);
+  const affichee = useRef(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [onglet, setOnglet] = useState<Onglet>("profile");
 
-  // Garde de rôle, relue à chaque page. getMe ne rejette jamais (null en cas
-  // d'échec) et appliquerRedirection non plus.
+  // Garde de rôle, relue à chaque page. lireMoi ne rejette jamais et
+  // appliquerRedirection non plus.
   useEffect(() => {
-    void getMe().then((user) => {
-      const decision = decisionDeGarde("enseignant", user);
-      if (decision.action === "rediriger") {
-        void appliquerRedirection(decision.vers, decision.fermerLaSession);
-        return;
+    void lireMoi().then((lecture) => {
+      const decision = decisionApresLecture("enseignant", lecture, affichee.current);
+      switch (decision.action) {
+        case "garder":
+          return;
+        case "reessayer":
+          setInjoignable(true);
+          return;
+        case "verrouiller":
+          signalerExpiration();
+          return;
+        case "rediriger":
+          void appliquerRedirection(decision.vers, decision.fermerLaSession);
+          return;
       }
-      setCurrentUser(user);
+      if (lecture.statut !== "connecte") return;
+      affichee.current = true;
+      setInjoignable(false);
+      setCurrentUser(lecture.compte);
       setAuthLoading(false);
     });
-  }, [pathname]);
+  }, [pathname, essai]);
 
   const handleLogout = async () => {
+    annoncerDeconnexion();
     try {
       await logout();
     } catch {
@@ -88,6 +110,20 @@ export function TeacherLayoutShell({ children }: { children: React.ReactNode }) 
     setOnglet(o);
     setProfileOpen(true);
   };
+
+  if (authLoading && injoignable) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-background p-4">
+        <div role="alert" className="max-w-md space-y-3 rounded-lg border border-error-border bg-error-soft p-4 text-sm text-error-ink">
+          <p className="font-semibold">Serveur injoignable</p>
+          <p>Le serveur ne répond pas. Vérifiez la connexion, puis réessayez.</p>
+          <Button onClick={() => setEssai((n) => n + 1)}>
+            Réessayer
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (authLoading) {
     return (
@@ -106,6 +142,7 @@ export function TeacherLayoutShell({ children }: { children: React.ReactNode }) 
   const role = libelleDuRole(currentUser);
 
   return (
+    <GardeDeSession utilisateur={currentUser.id} onDeconnexion={handleLogout}>
     <CompteEnseignantContext.Provider value={{ compte: currentUser, ouvrirMonCompte }}>
       <a
         href="#contenu-principal"
@@ -203,5 +240,6 @@ export function TeacherLayoutShell({ children }: { children: React.ReactNode }) 
         ongletInitial={onglet}
       />
     </CompteEnseignantContext.Provider>
+    </GardeDeSession>
   );
 }

@@ -30,6 +30,34 @@ export function readBulkCreateCounts(body: unknown): BulkCreateCounts | null {
   return { created, replaced }
 }
 
+export interface MessagesEchecEnregistrement {
+  titre: string
+  descriptionToast: string
+  texteBandeau: string
+}
+
+/**
+ * Compte rendu d'un enregistrement de notes dont `echecs` opérations sur
+ * `total` ont échoué. Q10 (2026-12-28) : il ne dit que d'autres notes sont
+ * enregistrées que si au moins une opération a réussi.
+ */
+export function messagesEchecEnregistrement(total: number, echecs: number): MessagesEchecEnregistrement {
+  const s = echecs > 1 ? 's' : ''
+  if (echecs < total) {
+    return {
+      titre: `Enregistrement incomplet — ${echecs} opération${s} en échec`,
+      descriptionToast: 'Le détail reste affiché au-dessus de la grille. Les autres notes sont bien enregistrées.',
+      texteBandeau:
+        "Les autres notes sont bien enregistrées ; la grille a été rechargée depuis le serveur et montre l'état réel. Corrigez les lignes ci-dessous puis enregistrez à nouveau.",
+    }
+  }
+  return {
+    titre: `Enregistrement impossible — ${echecs} opération${s} en échec`,
+    descriptionToast: "Aucune note n'a été enregistrée. Le détail reste affiché au-dessus de la grille.",
+    texteBandeau: "Aucune note n'a été enregistrée. Corrigez les lignes ci-dessous puis enregistrez à nouveau.",
+  }
+}
+
 /**
  * Partie « notes du lot » d'un message de succès.
  *

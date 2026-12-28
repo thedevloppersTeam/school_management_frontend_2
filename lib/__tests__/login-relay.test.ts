@@ -27,7 +27,10 @@ beforeAll(async () => {
     req.on('end', () => {
       seen.push({ headers: req.headers, body })
       const { username } = JSON.parse(body) as { username: string }
-      if (username === 'vt-bloque') {
+      if (username === 'vt-faux') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ message: 'Identifiants invalides' }))
+      } else if (username === 'vt-bloque') {
         res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '900' })
         res.end(JSON.stringify(TOO_MANY))
       } else {
@@ -79,5 +82,35 @@ describe("POST /api/auth/login — relais vers l'API", () => {
     expect(r.status).toBe(429)
     expect(r.body).toEqual(TOO_MANY)
     expect(r.setCookie).toBeNull()
+  })
+})
+
+describe("POST /api/auth/login — limite de l'interface (échecs seulement)", () => {
+  it('31 connexions réussies depuis la même adresse : la 31e passe', async () => {
+    for (let i = 0; i < 30; i++) {
+      expect((await login('vt-admin', { 'x-forwarded-for': '203.0.113.60' })).status).toBe(200)
+    }
+    const r = await login('vt-admin', { 'x-forwarded-for': '203.0.113.60' })
+    expect(r.status).toBe(200)
+  })
+
+  it("30 mots de passe faux : la 31e tentative reçoit 429, avec le code et le texte de l'interface", async () => {
+    for (let i = 0; i < 30; i++) {
+      expect((await login('vt-faux', { 'x-forwarded-for': '203.0.113.61' })).status).toBe(401)
+    }
+    const r = await login('vt-admin', { 'x-forwarded-for': '203.0.113.61' })
+    expect(r.status).toBe(429)
+    expect(r.body.code).toBe('CONNEXION_LIMITE_INTERFACE')
+    expect(r.body.message).toMatch(
+      /^Trop de mots de passe incorrects ont été saisis depuis ce réseau\. Réessayez dans \d+ minute\(s\)\.$/,
+    )
+    expect(r.api).toBeUndefined()
+  })
+
+  it("un refus 429 du serveur n'est pas compté comme un échec de l'interface", async () => {
+    for (let i = 0; i < 31; i++) {
+      expect((await login('vt-bloque', { 'x-forwarded-for': '203.0.113.62' })).status).toBe(429)
+    }
+    expect((await login('vt-admin', { 'x-forwarded-for': '203.0.113.62' })).status).toBe(200)
   })
 })

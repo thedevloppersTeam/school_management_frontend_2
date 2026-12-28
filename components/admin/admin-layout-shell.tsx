@@ -70,12 +70,14 @@ import {
   IdCardIcon,
 } from "lucide-react";
 
-import { getMe, logout, type AuthUser } from "@/lib/data/auth-data";
+import { lireMoi, logout, type AuthUser } from "@/lib/data/auth-data";
 import { cn } from "@/lib/utils";
 import { activeHref } from "@/lib/admin-nav/active-item";
 import { estAdministrateur } from "@/lib/enseignants/fiches";
-import { decisionDeGarde } from "@/lib/garde/espace";
+import { decisionApresLecture } from "@/lib/garde/espace";
 import { appliquerRedirection } from "@/lib/garde/redirection";
+import { annoncerDeconnexion } from "@/lib/session/gestionnaire";
+import { GardeDeSession } from "@/components/session/garde-de-session";
 import { useAcademicYearContext } from "@/lib/contexts/academic-year-context";
 import { SchoolLogo } from "@/components/school/school-logo";
 import { ProfileDialog } from "@/components/school/profile-dialog";
@@ -276,6 +278,9 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  // Q9 : serveur injoignable au chargement, ce n'est pas une session expirée.
+  const [injoignable, setInjoignable] = useState(false);
+  const [essai, setEssai] = useState(0);
 
   // L'annee active vient du contexte, plus d'un fetch local monte une seule
   // fois : c'est ce fetch qui laissait le bandeau fige apres une activation
@@ -289,19 +294,26 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
   // mort étant toujours présent : boucle /login ↔ /admin). Un compte qui n'est
   // pas administrateur part vers /teacher/dashboard s'il est enseignant, vers
   // /login sinon ; le cumul ADMIN + TEACHER reste ici (D-TF1-4). Rien de la coque
-  // ni de la page n'est affiché avant la décision. getMe ne rejette jamais (null
-  // en cas d'échec), appliquerRedirection non plus.
+  // ni de la page n'est affiché avant la décision. lireMoi ne rejette jamais,
+  // appliquerRedirection non plus. Réseau coupé : ni
+  // redirection, ni session expirée, un bouton « Réessayer » (Q9, 2026-12-28).
   useEffect(() => {
-    void getMe().then((user) => {
-      const decision = decisionDeGarde("admin", user);
+    void lireMoi().then((lecture) => {
+      const decision = decisionApresLecture("admin", lecture, false);
+      if (decision.action === "reessayer") {
+        setInjoignable(true);
+        return;
+      }
       if (decision.action === "rediriger") {
         void appliquerRedirection(decision.vers, decision.fermerLaSession);
         return;
       }
-      setCurrentUser(user);
+      if (lecture.statut !== "connecte") return;
+      setInjoignable(false);
+      setCurrentUser(lecture.compte);
       setAuthLoading(false);
     });
-  }, []);
+  }, [essai]);
 
   // Pas de cloche de notifications : il n'existe aucune source de notifications
   // côté serveur. Les quatre entrées de démonstration qui vivaient ici — dont
@@ -310,6 +322,7 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
   // cloche demande un endpoint réel, pas un tableau littéral.
 
   const handleLogout = async () => {
+    annoncerDeconnexion();
     try {
       await logout();
     } catch {
@@ -345,6 +358,20 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
     currentUser?.lastname?.[0] ?? ""
   }`;
 
+  if (authLoading && injoignable) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-background p-4">
+        <div role="alert" className="max-w-md space-y-3 rounded-lg border border-error-border bg-error-soft p-4 text-sm text-error-ink">
+          <p className="font-semibold">Serveur injoignable</p>
+          <p>Le serveur ne répond pas. Vérifiez la connexion, puis réessayez.</p>
+          <Button onClick={() => setEssai((n) => n + 1)}>
+            Réessayer
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (authLoading) {
     return (
       <div className="flex h-screen items-center justify-center bg-background">
@@ -359,6 +386,7 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
   if (!currentUser) return null;
 
   return (
+    <GardeDeSession utilisateur={currentUser.id} onDeconnexion={handleLogout}>
     <SidebarProvider>
       {/* Premier noeud focalisable de la coque. Sans lui, chaque changement de
           page imposait de retraverser une quinzaine d'elements avant d'atteindre
@@ -708,5 +736,6 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
 
     
     </SidebarProvider>
+    </GardeDeSession>
   );
 }
