@@ -206,13 +206,15 @@ export function buildRateLimitHeaders(
  * Configurations prédéfinies pour CPMSL.
  *
  * Pourquoi ces valeurs :
- *  - login : 5 essais / 15 min / IP → laisse retry humain mais bloque brute-force
+ *  - login : 30 connexions / 15 min / IP, réussies ou non → toute l'école sort
+ *            probablement par une seule adresse ; le serveur limite en plus
+ *            les échecs par identifiant
  *  - api   : 100 req / min / IP → autorise UI normale mais bloque scraping
  */
 export const RATE_LIMITS = {
   login: {
     name: "login",
-    max: 5,
+    max: 30,
     windowMs: 15 * 60 * 1000, // 15 minutes
   } satisfies RateLimitConfig,
 
