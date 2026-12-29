@@ -6,7 +6,29 @@
  * Adresses de documentation (RFC 5737).
  */
 import { describe, it, expect } from 'vitest'
-import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import { checkRateLimit, consulterLimite, enregistrerTentative, RATE_LIMITS } from '@/lib/rate-limit'
+
+describe('consulterLimite et enregistrerTentative — seuls les échecs comptent', () => {
+  it('consulter ne compte rien', () => {
+    for (let i = 0; i < RATE_LIMITS.login.max + 5; i++) {
+      expect(consulterLimite('203.0.113.70', RATE_LIMITS.login).allowed).toBe(true)
+    }
+  })
+
+  it('max échecs enregistrés : la consultation suivante est refusée, avec un délai', () => {
+    for (let i = 0; i < RATE_LIMITS.login.max; i++) enregistrerTentative('203.0.113.71', RATE_LIMITS.login)
+    const r = consulterLimite('203.0.113.71', RATE_LIMITS.login)
+    expect(r.allowed).toBe(false)
+    expect(r.retryAfterSec).toBeGreaterThan(0)
+  })
+
+  it('max - 1 échecs : encore permis, une tentative restante', () => {
+    for (let i = 0; i < RATE_LIMITS.login.max - 1; i++) enregistrerTentative('203.0.113.72', RATE_LIMITS.login)
+    const r = consulterLimite('203.0.113.72', RATE_LIMITS.login)
+    expect(r.allowed).toBe(true)
+    expect(r.remaining).toBe(1)
+  })
+})
 
 describe('checkRateLimit — limite de connexion', () => {
   it('laisse passer max connexions par adresse, puis bloque la suivante', () => {

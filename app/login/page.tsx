@@ -5,8 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { EyeIcon, EyeOffIcon, LoaderIcon } from "lucide-react";
 import { getRoleRoute, type UserType } from "@/lib/data/auth-data";
 import { useToast } from "@/components/ui/use-toast";
-import { clientFetch, ApiError } from "@/lib/client-fetch";
-import { toMessage } from "@/lib/errors";
+import { clientFetch } from "@/lib/client-fetch";
+import { messageDeConnexion } from "@/lib/connexion/messages";
+import { annoncerConnexion } from "@/lib/session/gestionnaire";
 
 interface LoginResponse {
   session?: {
@@ -79,47 +80,17 @@ function LoginForm() {
         ? from!
         : getRoleRoute(data.session?.type as UserType);
 
+      // Lot A : un onglet verrouillé du même compte est rendu, celui d'un
+      // autre compte est effacé.
+      const userId = data.session?.userId;
+      if (typeof userId === "string" && userId) annoncerConnexion(userId);
+
       router.push(route);
     } catch (err) {
-      // Titres adaptés au contexte du login
-      const titlesByStatus: Record<number, string> = {
-        401: "Identifiants incorrects",
-        403: "Compte inactif",
-        429: "Trop de tentatives",
-        500: "Erreur serveur",
-        502: "Service indisponible",
-        503: "Service indisponible",
-        504: "Serveur lent",
-      };
-
-      let title = "Erreur de connexion";
-      if (err instanceof ApiError) {
-        title = titlesByStatus[err.status] ?? "Échec de connexion";
-        // Un refus 403 n'est pas toujours un compte inactif : le serveur
-        // précise la raison dans `code`.
-        const code = (err.body as { code?: unknown } | null)?.code;
-        if (err.status === 403 && code === "IDENTITE_CONNEXION_TYPE_NON_ADMIS") {
-          title = "Accès non ouvert";
-        }
-      } else if (err instanceof TypeError) {
-        // fetch failed côté navigateur (réseau coupé, CORS, etc.)
-        title = "Erreur réseau";
-      }
-
-      // 429 : le message reçu dit le délai d'attente. Il est rédigé pour cet
-      // écran et affiché tel quel ; sans message, libellé générique du statut.
-      const waitMessage =
-        err instanceof ApiError &&
-        err.status === 429 &&
-        typeof (err.body as { message?: unknown } | null)?.message === "string"
-          ? err.message
-          : null;
-
-      toast({
-        variant: "destructive",
-        title,
-        description: waitMessage ?? toMessage(err),
-      });
+      // Même message que la fenêtre de reconnexion (lib/connexion/messages.ts) :
+      // un mot de passe faux n'est jamais une « session expirée ».
+      const { titre, texte } = messageDeConnexion(err);
+      toast({ variant: "destructive", title: titre, description: texte });
     } finally {
       setIsLoading(false);
     }

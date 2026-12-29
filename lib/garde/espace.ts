@@ -18,6 +18,7 @@
  *  - tout autre compte → /login, après fermeture de la session : avec le cookie
  *    encore présent, proxy.ts renverrait /login vers /admin/dashboard (boucle).
  */
+import type { LectureMoi } from "@/lib/data/auth-data"
 import { estAdministrateur } from "@/lib/enseignants/fiches"
 
 export type Espace = "admin" | "enseignant"
@@ -61,6 +62,29 @@ export function decisionDeGarde(espace: Espace, moi: unknown): DecisionDeGarde {
     return espace === "enseignant" ? { action: "afficher" } : rediriger(ACCUEIL_ENSEIGNANT)
   }
   return rediriger(CONNEXION, true)
+}
+
+export type DecisionApresLecture =
+  | DecisionDeGarde
+  | { readonly action: "reessayer" }
+  | { readonly action: "garder" }
+  | { readonly action: "verrouiller" }
+
+/**
+ * Décision de la coque après une lecture de /me (lib/data/auth-data.tsx,
+ * lireMoi). Q9 (décision d'Edy du 2026-12-28) : un réseau coupé n'est pas une
+ * session expirée.
+ *
+ *  - injoignable : au premier chargement, proposer de réessayer ; coque déjà
+ *    affichée, la garder telle quelle ;
+ *  - expirée, coque déjà affichée : verrouiller (fenêtre de reconnexion, la
+ *    saisie reste en mémoire) ;
+ *  - sinon, la décision de garde habituelle (decisionDeGarde).
+ */
+export function decisionApresLecture(espace: Espace, lecture: LectureMoi, dejaAffichee: boolean): DecisionApresLecture {
+  if (lecture.statut === "injoignable") return { action: dejaAffichee ? "garder" : "reessayer" }
+  if (lecture.statut === "expiree" && dejaAffichee) return { action: "verrouiller" }
+  return decisionDeGarde(espace, lecture.statut === "connecte" ? lecture.compte : null)
 }
 
 /** Libellé du rôle affiché dans la coque enseignant (« Mon compte »). */

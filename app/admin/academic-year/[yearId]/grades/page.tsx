@@ -22,7 +22,8 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { presentAtStep } from "@/lib/departures/presence"
-import { bulkCreateParts, type BulkCreateCounts } from "@/lib/grades/save-summary"
+import { bulkCreateParts, messagesEchecEnregistrement, type BulkCreateCounts } from "@/lib/grades/save-summary"
+import { signalerSiExpiree } from "@/lib/session/gestionnaire"
 import {
   SELECTION_VIDE,
   effetChangementSalle,
@@ -75,6 +76,9 @@ export default function GradesPage() {
   const [error,          setError]          = useState<string | null>(null)
   const [activeTab,      setActiveTab]      = useState<string>("notes")
   const [saveFailures, setSaveFailures] = useState<Array<{ label: string; reason: string }>>([])
+  // Nombre d'opérations du dernier enregistrement : le bandeau ne dit que
+  // d'autres notes sont enregistrées que si l'une au moins a réussi (Q10).
+  const [saveTotal, setSaveTotal] = useState(0)
 
   // Radix demonte le TabsContent inactif : changer d'onglet detruit l'etat de la
   // grille ET desenregistre son `beforeunload`. La bascule Par matiere / Par
@@ -120,6 +124,7 @@ export default function GradesPage() {
           fetch(`/api/academic-years/${yearId}/steps`, { credentials: 'include' }),
           fetch(`/api/academic-years/${yearId}`, { credentials: 'include' }),
         ])
+        for (const r of [sessionsRes, stepsRes, yearRes]) signalerSiExpiree(r.status)
         if (!sessionsRes.ok || !stepsRes.ok) throw new Error('Erreur de chargement du contexte')
         const [sessionsData, stepsData] = await Promise.all([
           sessionsRes.json(),
@@ -303,9 +308,11 @@ export default function GradesPage() {
         })
       } else {
         setSaveFailures(failures)
+        setSaveTotal(ops.length)
+        const messages = messagesEchecEnregistrement(ops.length, failures.length)
         toast({
-          title: `Enregistrement incomplet — ${failures.length} opération${failures.length > 1 ? 's' : ''} en échec`,
-          description: 'Le détail reste affiché au-dessus de la grille. Les autres notes sont bien enregistrées.',
+          title: messages.titre,
+          description: messages.descriptionToast,
           variant: 'destructive',
         })
       }
@@ -376,13 +383,10 @@ export default function GradesPage() {
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-destructive">
-                    Enregistrement incomplet — {saveFailures.length} opération
-                    {saveFailures.length > 1 ? 's' : ''} en échec
+                    {messagesEchecEnregistrement(saveTotal, saveFailures.length).titre}
                   </p>
                   <p className="mt-0.5 max-w-prose text-xs text-muted-foreground">
-                    Les autres notes sont bien enregistrées ; la grille a été rechargée
-                    depuis le serveur et montre l&apos;état réel. Corrigez les lignes
-                    ci-dessous puis enregistrez à nouveau.
+                    {messagesEchecEnregistrement(saveTotal, saveFailures.length).texteBandeau}
                   </p>
                 </div>
                 <Button variant="ghost" size="sm" onClick={() => setSaveFailures([])}>

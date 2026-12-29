@@ -242,3 +242,13 @@ body {
 .cpmsl-scroll::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* ───────────────────────────────────────────────────────────────────
+   Garde de session (lot A) : session verrouillée, tout le contenu de
+   body est masqué, sauf le conteneur de la fenêtre de reconnexion.
+   Masqué ne veut pas dire démonté : la saisie reste en mémoire.
+   lib/session/masquage.ts pose l'attribut et rend le reste inerte.
+   ─────────────────────────────────────────────────────────────────── */
+body[data-session-verrouillee] > :not([data-session-conteneur]) {
+  display: none !important;
+}

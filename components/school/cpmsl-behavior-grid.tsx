@@ -41,6 +41,8 @@ import {
 } from "@/components/ui/alert-dialog"
 import { useUnsavedChangesWarning } from "@/hooks/use-unsaved-changes-warning"
 import { compterModifications, referencesApresEnregistrement } from "@/lib/comportement/modifications"
+// Lot A : un 401 des appels directs verrouille l'onglet ; la saisie reste en mémoire.
+import { signalerSiExpiree } from "@/lib/session/gestionnaire"
 
 // Types API
 
@@ -307,6 +309,7 @@ export function CPMSLBehaviorGrid({
       setLoadingAttitudes(true)
       try {
         const response = await fetch(`/api/attitudes?academicYearId=${yearId}`, { credentials: "include" })
+        signalerSiExpiree(response.status)
         const data = await response.json()
         if (!cancelled) setAttitudes(Array.isArray(data) ? data : [])
       } catch {
@@ -340,7 +343,7 @@ export function CPMSLBehaviorGrid({
           // D-22 : actifs et partis ; un parti n'est proposé qu'aux étapes ≤ sa dernière étape suivie.
           fetchEntryEnrollments(selectedSessionId),
           fetch(`/api/behaviors?classSessionId=${selectedSessionId}&stepId=${selectedStepId}`, { credentials: "include" })
-            .then(r => r.json())
+            .then(r => { signalerSiExpiree(r.status); return r.json() })
         ])
 
         if (cancelled) return
@@ -542,6 +545,7 @@ export function CPMSLBehaviorGrid({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(updateBody),
             })
+            signalerSiExpiree(res.status)
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
           } else {
             const res = await fetch("/api/behaviors/create", {
@@ -549,6 +553,7 @@ export function CPMSLBehaviorGrid({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(body),
             })
+            signalerSiExpiree(res.status)
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
             const created = await res.json().catch(() => null) as Partial<ApiBehavior> | null
             if (created?.id && memeEcran()) {
