@@ -15,14 +15,26 @@ import type { ApiClassSession } from "@/lib/api/students"
 import type { AcademicYearStep, ClassSession } from "@/lib/api/dashboard"
 import type { ApiClassSubject, ApiEnrollment, ApiGrade, CreateGradePayload } from "@/lib/api/grades"
 import { fetchClassSubjects, fetchEntryEnrollments, fetchGradesForClassSubjectStep, bulkCreateGrades, updateGrade, deleteGrade } from "@/lib/api/grades"
-import type { UpdateGradePayload } from "@/components/school/cpmsl-grades-grid"
+import type { AutreModeSaisie, RepriseSaisie, UpdateGradePayload } from "@/components/school/cpmsl-grades-grid"
+import { CompteRenduSaisie } from "@/components/school/compte-rendu-saisie"
 import { toMessage } from '@/lib/errors'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { presentAtStep } from "@/lib/departures/presence"
-import { bulkCreateParts, messagesEchecEnregistrement, type BulkCreateCounts } from "@/lib/grades/save-summary"
+import { bulkCreateParts, type BulkCreateCounts } from "@/lib/grades/save-summary"
+import {
+  baseParCle,
+  cleParMatiere,
+  compteRendu,
+  nombreNonEnregistrees,
+  envoyerPuisRelire,
+  memeContexte,
+  reprendreApresRelecture,
+  type CaseEnvoyee,
+  type CompteRendu,
+} from "@/lib/grades/saisie-conservee"
 import { signalerSiExpiree } from "@/lib/session/gestionnaire"
 import {
   SELECTION_VIDE,
@@ -75,10 +87,10 @@ export default function GradesPage() {
   const [loadingContext, setLoadingContext] = useState(false)
   const [error,          setError]          = useState<string | null>(null)
   const [activeTab,      setActiveTab]      = useState<string>("notes")
-  const [saveFailures, setSaveFailures] = useState<Array<{ label: string; reason: string }>>([])
-  // Nombre d'opérations du dernier enregistrement : le bandeau ne dit que
-  // d'autres notes sont enregistrées que si l'une au moins a réussi (Q10).
-  const [saveTotal, setSaveTotal] = useState(0)
+  // Compte rendu du dernier enregistrement incomplet ou non vérifié (lot C).
+  const [compteRenduSaisie, setCompteRenduSaisie] = useState<CompteRendu | null>(null)
+  // Saisie à remettre sur la grille après la relecture qui suit un enregistrement.
+  const [repriseSaisie, setRepriseSaisie] = useState<RepriseSaisie | null>(null)
 
   // Radix demonte le TabsContent inactif : changer d'onglet detruit l'etat de la
   // grille ET desenregistre son `beforeunload`. La bascule Par matiere / Par
@@ -97,11 +109,15 @@ export default function GradesPage() {
   const navDirtyComportement = comportementDirtyCount > 0
 
   function guardNavigation(label: string, apply: () => void) {
-    // Pendant l'enregistrement de Comportement, aucun changement d'onglet :
-    // les onglets sont inactifs, et ce refus couvre tout autre appel.
-    if (comportementSaving) return
-    if (navDirtyCount === 0) { apply(); return }
-    setPendingNav({ label, apply })
+    // Pendant un enregistrement (Comportement ou notes, relecture comprise),
+    // aucun changement d'onglet ni de mode : ils sont inactifs, et ce refus
+    // couvre tout autre appel.
+    if (comportementSaving || saving) return
+    // Changer d'onglet ou de mode démonte la grille : une saisie remise après
+    // un échec ne doit pas reparaître au remontage, surtout après « Abandonner ».
+    const appliquer = () => { setRepriseSaisie(null); apply() }
+    if (navDirtyCount === 0) { appliquer(); return }
+    setPendingNav({ label, apply: appliquer })
   }
   // Mode de saisie dans l'onglet "Saisie" : par matière (grille) ou par élève.
   const [entryMode,      setEntryMode]      = useState<"subject" | "student">("subject")
@@ -256,74 +272,105 @@ export default function GradesPage() {
     if (selectedClassSubjectId && id) loadGrades(selectedClassSubjectId, id)
   }
 
+  // Contexte affiché, relu après l'envoi : une relecture n'est appliquée que
+  // s'il n'a pas changé (R10).
+  const contexteAffiche = useRef({ salle: selection.sessionId, matiere: selectedClassSubjectId, etape: selectedStepId })
+  useEffect(() => {
+    contexteAffiche.current = { salle: selection.sessionId, matiere: selectedClassSubjectId, etape: selectedStepId }
+  }, [selection.sessionId, selectedClassSubjectId, selectedStepId])
+
   // EP-011 — l'enregistrement n'est pas atomique et ne peut pas le devenir ici :
   // une requete groupee, plus une par modification et une par suppression, soit
-  // une trentaine d'appels pour une session ordinaire. `Promise.all` rejetait au
-  // PREMIER echec pendant que les autres partaient quand meme, le `catch` ne
-  // rechargeait rien, et l'ecran continuait d'afficher des valeurs locales sur
-  // un etat serveur partiel et inconnu. En contexte reseau haitien, l'echec
-  // partiel n'est pas un cas limite.
+  // une trentaine d'appels pour une session ordinaire. En contexte reseau
+  // haitien, l'echec partiel n'est pas un cas limite.
   //
-  // `allSettled` attend tout le monde, on recharge TOUJOURS depuis le serveur,
-  // et on nomme ce qui a echoue au lieu d'annoncer un echec global sur un
-  // enregistrement qui a partiellement reussi.
+  // Lot C (E85) : toutes les operations sont attendues, puis la base est relue
+  // (envoyerPuisRelire). Les reponses ne disent pas ce qui est en base : une
+  // reponse peut se perdre apres l'ecriture. La grille montre la base relue, et
+  // les cases envoyees encore en attente y sont remises (reprendreApresRelecture).
+  // Avant, le rechargement reecrivait toute la grille et effacait la saisie d'un
+  // envoi en echec. Si la relecture echoue, rien n'est touche.
   // Cible a terme : un POST /api/grades/batch transactionnel cote backend.
-  async function handleSaveGrades(toCreate: CreateGradePayload[], toUpdate: UpdateGradePayload[], toDelete: string[] = []) {
+  async function handleSaveGrades(
+    toCreate: CreateGradePayload[],
+    toUpdate: UpdateGradePayload[],
+    toDelete: string[],
+    envoyees: CaseEnvoyee[],
+    autreMode: AutreModeSaisie,
+  ) {
+    if (saving) return
+    const contexte = { ...contexteAffiche.current }
+    const { matiere, etape } = contexte
+    if (!matiere || !etape) return
+    // Périme toute lecture de notes en vol : seule la relecture ci-dessous
+    // s'appliquera (R10).
+    dernieresNotes.current += 1
+    const jeton = dernieresNotes.current
+    setLoadingGrades(false)
     setSaving(true)
-    setSaveFailures([])
+    setCompteRenduSaisie(null)
 
-    type Op = { label: string; run: () => Promise<void> }
-    const ops: Op[] = []
     let createCounts: BulkCreateCounts | null = null
+    const operations: Array<() => Promise<unknown>> = []
     if (toCreate.length > 0) {
-      const plural = toCreate.length > 1 ? 's' : ''
-      ops.push({
-        // Libellé d'un ÉCHEC : le lot est refusé en entier, rien n'est écrit ;
-        // on nomme donc les saisies envoyées, pas un résultat.
-        label: `${toCreate.length} note${plural} nouvelle${plural}`,
-        run: async () => { createCounts = await bulkCreateGrades(toCreate) },
+      operations.push(async () => { createCounts = await bulkCreateGrades(toCreate) })
+    }
+    toUpdate.forEach(u => operations.push(() => updateGrade(u.gradeId, u.studentScore, u.gradeType)))
+    toDelete.forEach(id => operations.push(() => deleteGrade(id)))
+
+    const resultat = await envoyerPuisRelire(
+      operations,
+      () => fetchGradesForClassSubjectStep(matiere, etape),
+      (e, phase) => toMessage(e, phase === 'envoi' ? "lors de l'enregistrement" : "lors de la relecture des notes"),
+    )
+
+    // Salle, matière ou étape changée, ou salle vidée, pendant l'envoi : la
+    // relecture n'appartient plus à la grille affichée (R10).
+    if (jeton !== dernieresNotes.current || !memeContexte(contexte, contexteAffiche.current)) {
+      setSaving(false)
+      return
+    }
+
+    let cr: CompteRendu
+    if (resultat.relecture.ok) {
+      const notes = resultat.relecture.notes
+      const relue = baseParCle(
+        notes.filter(g => g.classSubjectId === matiere && g.stepId === etape),
+        g => cleParMatiere(g.enrollmentId, g.sectionId),
+      )
+      const reprise = reprendreApresRelecture(envoyees, relue)
+      // Les deux dans le même rendu : le pré-remplissage de la grille voit la
+      // base relue et la saisie à remettre ensemble.
+      // La saisie du mode non affiché n'a pas été envoyée : elle revient telle
+      // quelle (complément Q1).
+      setRepriseSaisie({ notes, remises: reprise.remises, conservees: autreMode.conservees, contexte })
+      setExistingGrades(notes)
+      cr = compteRendu({ relue: true, restantes: reprise.restantes }, resultat.raisonsEchec, {
+        modes: { ...autreMode, nonEnregistrees: nombreNonEnregistrees(autreMode.conservees, relue) },
+      })
+    } else {
+      // R6 : état de la base inconnu, la grille garde toute la saisie.
+      cr = compteRendu({ relue: false }, resultat.raisonsEchec, {
+        raisonRelecture: resultat.relecture.raison,
+        modes: { ...autreMode, nonEnregistrees: nombreNonEnregistrees(autreMode.conservees, null) },
       })
     }
-    toUpdate.forEach((u, i) => ops.push({
-      label: `modification ${i + 1}`,
-      run: () => updateGrade(u.gradeId, u.studentScore, u.gradeType),
-    }))
-    toDelete.forEach((id, i) => ops.push({
-      label: `suppression ${i + 1}`,
-      run: () => deleteGrade(id),
-    }))
 
-    try {
-      const settled = await Promise.allSettled(ops.map(o => o.run()))
-      const failures = settled
-        .map((r, i) => (r.status === 'rejected'
-          ? { label: ops[i].label, reason: toMessage(r.reason, "lors de l'enregistrement") }
-          : null))
-        .filter((f): f is { label: string; reason: string } => f !== null)
-
-      if (failures.length === 0) {
-        toast({
-          title: 'Notes enregistrées',
-          description: buildSaveDescription(toCreate.length, toUpdate.length, toDelete.length, createCounts),
-        })
-      } else {
-        setSaveFailures(failures)
-        setSaveTotal(ops.length)
-        const messages = messagesEchecEnregistrement(ops.length, failures.length)
-        toast({
-          title: messages.titre,
-          description: messages.descriptionToast,
-          variant: 'destructive',
-        })
-      }
-    } finally {
-      // Systematique, succes comme echec : apres un echec partiel, l'ecran doit
-      // montrer ce qui est REELLEMENT en base, pas ce qui avait ete tape.
-      if (selectedClassSubjectId && selectedStepId) {
-        await loadGrades(selectedClassSubjectId, selectedStepId).catch(() => {})
-      }
-      setSaving(false)
+    if (cr.succes && cr.avertissement) {
+      // Mode affiché enregistré, saisie de l'autre mode en attente (Q1) : le
+      // bandeau reste, pour ne pas laisser croire que tout est enregistré.
+      setCompteRenduSaisie(cr)
+      toast({ title: cr.titre, description: `${cr.texte} ${cr.avertissement}` })
+    } else if (cr.succes) {
+      toast({
+        title: cr.titre,
+        description: cr.texte || buildSaveDescription(toCreate.length, toUpdate.length, toDelete.length, createCounts),
+      })
+    } else {
+      setCompteRenduSaisie(cr)
+      toast({ title: cr.titre, description: cr.texte, variant: 'destructive' })
     }
+    setSaving(false)
   }
 
   // ── Navigation depuis Avancement → Saisie ────────────────────────────────
@@ -366,47 +413,26 @@ export default function GradesPage() {
         onValueChange={(v) => guardNavigation("d'onglet", () => changerOnglet(v))}
         className="space-y-6"
       >
-        {/* Pendant un enregistrement de Comportement, les autres onglets sont inactifs. */}
+        {/* Pendant un enregistrement de Comportement, les autres onglets sont
+            inactifs ; pendant un enregistrement de notes, ceux autres que Saisie. */}
         <TabsList>
           <TabsTrigger value="notes" disabled={comportementSaving}>Saisie</TabsTrigger>
-          <TabsTrigger value="consultation" disabled={comportementSaving}>Consultation</TabsTrigger>
-          <TabsTrigger value="avancement" disabled={comportementSaving}>Avancement</TabsTrigger>
-          <TabsTrigger value="comportement">Comportement</TabsTrigger>
+          <TabsTrigger value="consultation" disabled={comportementSaving || saving}>Consultation</TabsTrigger>
+          <TabsTrigger value="avancement" disabled={comportementSaving || saving}>Avancement</TabsTrigger>
+          <TabsTrigger value="comportement" disabled={saving}>Comportement</TabsTrigger>
         </TabsList>
 
         {/* Saisie — W3 */}
         <TabsContent value="notes" className="space-y-4">
-          {/* Un toast disparait en quatre secondes ; un enregistrement partiel
-              doit rester lisible le temps de le reparer. */}
-          {saveFailures.length > 0 && (
-            <div role="alert" className="rounded-lg border border-destructive bg-destructive/5 p-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-destructive">
-                    {messagesEchecEnregistrement(saveTotal, saveFailures.length).titre}
-                  </p>
-                  <p className="mt-0.5 max-w-prose text-xs text-muted-foreground">
-                    {messagesEchecEnregistrement(saveTotal, saveFailures.length).texteBandeau}
-                  </p>
-                </div>
-                <Button variant="ghost" size="sm" onClick={() => setSaveFailures([])}>
-                  Masquer
-                </Button>
-              </div>
-              <ul className="cpmsl-scroll mt-2 max-h-32 space-y-0.5 overflow-y-auto">
-                {saveFailures.map((f, i) => (
-                  <li key={i} className="text-xs text-destructive">
-                    <span className="font-medium">{f.label}</span> — {f.reason}
-                  </li>
-                ))}
-              </ul>
-            </div>
+          {compteRenduSaisie && (
+            <CompteRenduSaisie compteRendu={compteRenduSaisie} onMasquer={() => setCompteRenduSaisie(null)} />
           )}
           {/* Bascule du mode de saisie */}
           <div className="inline-flex rounded-lg border bg-muted/40 p-1">
             <button
               type="button"
               onClick={() => guardNavigation("de mode de saisie", () => setEntryMode("subject"))}
+              disabled={saving}
               className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${entryMode === "subject" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
             >
               Par matière
@@ -414,6 +440,7 @@ export default function GradesPage() {
             <button
               type="button"
               onClick={() => guardNavigation("de mode de saisie", () => setEntryMode("student"))}
+              disabled={saving}
               className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${entryMode === "student" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
             >
               Par élève
@@ -437,6 +464,7 @@ export default function GradesPage() {
               onClassSubjectChange={handleClassSubjectChange}
               onStepChange={handleStepChange}
               onSaveGrades={handleSaveGrades}
+              reprise={repriseSaisie}
               onDirtyChange={setGridDirtyCount}
             />
           ) : (
