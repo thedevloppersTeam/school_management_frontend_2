@@ -3,7 +3,7 @@
 // Saisie des notes par ÉLÈVE : toutes les matières et sous-matières d'un élève
 // pour une étape, éditables d'un coup. Complémentaire à la grille par matière.
 
-import { useEffect, useState, useCallback, useMemo } from "react"
+import { useEffect, useState, useCallback, useMemo, useRef } from "react"
 import { useParams, useRouter } from "next/navigation"
 import { useToast } from "@/components/ui/use-toast"
 import { Button } from "@/components/ui/button"
@@ -40,6 +40,18 @@ import { bulkCreateParts, type BulkCreateCounts } from "@/lib/grades/save-summar
 import { stepsForEnrollment } from "@/lib/departures/presence"
 import { LeftBadge } from "@/components/school/left-badge"
 import { dispensesDeLEleve, valeurSousMatiere, type LigneDispense } from "@/lib/bulletin/exclusions-view"
+import {
+  baseParCle,
+  cleParEleve,
+  compteRendu,
+  envoyerPuisRelire,
+  memeContexte,
+  reprendreApresRelecture,
+  valeursApresRelecture,
+  type CaseEnvoyee,
+  type CompteRendu,
+} from "@/lib/grades/saisie-conservee"
+import { CompteRenduSaisie } from "@/components/school/compte-rendu-saisie"
 
 interface Step { id: string; name: string; stepNumber: number; isCurrent: boolean; startDate?: string | null }
 interface EnrollmentPayload {
@@ -60,6 +72,13 @@ interface EnrollmentPayload {
 // Une saisie = valeur + validité. Clé : classSubjectId (mode global) ou
 // `${classSubjectId}::${sectionId}` (mode sections).
 interface Entry { value: string; isValid: boolean; error?: string }
+
+// Lecture d'une étape : notes de l'élève et dispenses.
+interface LectureEtape {
+  notes: ApiGrade[]
+  dispensesLues: boolean
+  lignesDispense: LigneDispense[]
+}
 
 // DR-004 etait reimplementee ici en flottant, sur un parseFloat qui lisait
 // « 15,25 » comme 15 — une note fausse, validee sans un mot, envoyee en base.
@@ -96,6 +115,8 @@ export default function StudentGradesPage() {
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  // Compte rendu du dernier enregistrement incomplet ou non vérifié (lot C).
+  const [compteRenduSaisie, setCompteRenduSaisie] = useState<CompteRendu | null>(null)
   const [enrollment, setEnrollment] = useState<EnrollmentPayload | null>(null)
   const [steps, setSteps] = useState<Step[]>([])
   const [classSubjects, setClassSubjects] = useState<ApiClassSubject[]>([])
@@ -145,43 +166,66 @@ export default function StudentGradesPage() {
   }, [enrollmentId, toast])
 
   // ── Chargement notes + dispenses pour l'étape ────────────────────────────
+  // Lève si les notes ne peuvent pas être lues.
+  const lireEtape = useCallback(async (stepId: string): Promise<LectureEtape> => {
+    if (!enrollment) throw new Error("Élève non chargé")
+    const [grades, exclusionRows] = await Promise.all([
+      apiFetch<ApiGrade[]>(`/api/grades/enrollment/${enrollmentId}?stepId=${stepId}`),
+      // Un `.catch(() => [])` rendait ici un tableau vide indiscernable
+      // d'une absence de dispense : sur un echec reseau, toutes les
+      // sous-matieres dispensees redevenaient editables et vides, rentraient
+      // dans le diff, et une saisie ecrivait une note la ou une dispense
+      // existait. L'ecart manquante/dispensee vaut 1,50 point sur 10
+      // (docs/CALCUL-BULLETIN.md). On distingue donc les deux cas.
+      apiFetch<LigneDispense[]>(
+        `/api/enrollments/excluded-sections?classSessionId=${enrollment.classSessionId}&stepId=${stepId}`,
+      ).then(rows => ({ ok: true as const, rows }))
+       .catch(() => ({ ok: false as const, rows: [] as LigneDispense[] })),
+    ])
+    return {
+      notes: grades.map(g => ({ ...g, studentScore: parseDecimal(g.studentScore) ?? 0 })),
+      dispensesLues: exclusionRows.ok,
+      lignesDispense: exclusionRows.rows,
+    }
+  }, [enrollmentId, enrollment])
+
+  // Pré-remplit les saisies depuis la base lue. `remises` : cases envoyées
+  // encore en attente après la relecture d'un enregistrement, remises avec le
+  // texte tapé (lot C, E85) ; toute autre case montre la base (R2).
+  const appliquerEtape = useCallback((lecture: LectureEtape, remises: ReadonlyMap<string, string> | null) => {
+    setExistingGrades(lecture.notes)
+    setExclusionsUnavailable(!lecture.dispensesLues)
+    const dispenses = dispensesDeLEleve(lecture.lignesDispense, enrollmentId)
+    setExcludedSections(dispenses.sousMatieres)
+    setDispensedSubjects(dispenses.matieresEntieres)
+    const valeurs = valeursApresRelecture(
+      baseParCle(lecture.notes, g => cleParEleve(g.classSubjectId, g.sectionId)),
+      remises ? { remises } : null,
+    )
+    // Une case remise a passé la validation à l'envoi : elle reste valide.
+    setEntries(new Map([...valeurs].map(([cle, value]) => [cle, { value, isValid: true }])))
+  }, [enrollmentId])
+
+  // Jeton de lecture : seule la DERNIÈRE demande est appliquée. Un changement
+  // d'étape, ou un enregistrement, périme les lectures en vol (R10).
+  const derniereLecture = useRef(0)
+
   const loadGrades = useCallback(async (stepId: string) => {
     if (!stepId || !enrollment) return
+    derniereLecture.current += 1
+    const jeton = derniereLecture.current
     setLoadingGrades(true)
     try {
-      const [grades, exclusionRows] = await Promise.all([
-        apiFetch<ApiGrade[]>(`/api/grades/enrollment/${enrollmentId}?stepId=${stepId}`),
-        // Un `.catch(() => [])` rendait ici un tableau vide indiscernable
-        // d'une absence de dispense : sur un echec reseau, toutes les
-        // sous-matieres dispensees redevenaient editables et vides, rentraient
-        // dans le diff, et une saisie ecrivait une note la ou une dispense
-        // existait. L'ecart manquante/dispensee vaut 1,50 point sur 10
-        // (docs/CALCUL-BULLETIN.md). On distingue donc les deux cas.
-        apiFetch<LigneDispense[]>(
-          `/api/enrollments/excluded-sections?classSessionId=${enrollment.classSessionId}&stepId=${stepId}`,
-        ).then(rows => ({ ok: true as const, rows }))
-         .catch(() => ({ ok: false as const, rows: [] as LigneDispense[] })),
-      ])
-      const normalized = grades.map(g => ({ ...g, studentScore: parseDecimal(g.studentScore) ?? 0 }))
-      setExistingGrades(normalized)
-      setExclusionsUnavailable(!exclusionRows.ok)
-      const dispenses = dispensesDeLEleve(exclusionRows.rows, enrollmentId)
-      setExcludedSections(dispenses.sousMatieres)
-      setDispensedSubjects(dispenses.matieresEntieres)
-
-      // Pré-remplir les saisies avec les notes existantes
-      const next = new Map<string, Entry>()
-      for (const g of normalized) {
-        const key = g.sectionId ? `${g.classSubjectId}::${g.sectionId}` : g.classSubjectId
-        next.set(key, { value: String(g.studentScore), isValid: true })
-      }
-      setEntries(next)
+      const lecture = await lireEtape(stepId)
+      if (jeton !== derniereLecture.current) return
+      appliquerEtape(lecture, null)
     } catch (e) {
+      if (jeton !== derniereLecture.current) return
       toast({ title: "Erreur", description: toMessage(e, "lors du chargement des notes"), variant: "destructive" })
     } finally {
-      setLoadingGrades(false)
+      if (jeton === derniereLecture.current) setLoadingGrades(false)
     }
-  }, [enrollmentId, enrollment, toast])
+  }, [enrollment, lireEtape, appliquerEtape, toast])
 
   useEffect(() => {
     if (selectedStepId && enrollment) loadGrades(selectedStepId)
@@ -189,6 +233,7 @@ export default function StudentGradesPage() {
 
   // ── Saisie ────────────────────────────────────────────────────────────────
   const setEntry = (key: string, value: string, max: number) => {
+    if (saving) return // envoi ou relecture en cours : lecture seule (R8)
     setEntries(prev => {
       const next = new Map(prev)
       next.set(key, validate(value, max))
@@ -267,6 +312,8 @@ export default function StudentGradesPage() {
     const toCreate: CreateGradePayload[] = []
     const toUpdate: { gradeId: string; studentScore: number }[] = []
     const toDelete: string[] = []
+    // Les cases envoyées, avec le texte tapé (lot C, E85).
+    const envoyees: CaseEnvoyee[] = []
 
     for (const cs of savableSubjects) {
       // Matière dispensée entière : ses notes restent en base, ni envoyées ni supprimées.
@@ -283,7 +330,7 @@ export default function StudentGradesPage() {
         const raw = entry?.value?.trim() ?? ""
 
         if (!raw) {
-          if (existing) toDelete.push(existing.id) // note effacée = suppression
+          if (existing) { toDelete.push(existing.id); envoyees.push({ cle: t.key, valeur: '' }) } // note effacée = suppression
           continue
         }
         if (!entry?.isValid) continue
@@ -298,12 +345,14 @@ export default function StudentGradesPage() {
             studentScore: score,
             gradeType: "EXAM",
           })
+          envoyees.push({ cle: t.key, valeur: raw })
         } else if (score !== Number(existing.studentScore)) {
           toUpdate.push({ gradeId: existing.id, studentScore: score })
+          envoyees.push({ cle: t.key, valeur: raw })
         }
       }
     }
-    return { toCreate, toUpdate, toDelete }
+    return { toCreate, toUpdate, toDelete, envoyees }
   }, [savableSubjects, entries, existingGrades, excludedSections, dispensedSubjects, enrollmentId, selectedStepId])
 
   const dirtyCount = diff.toCreate.length + diff.toUpdate.length + diff.toDelete.length
@@ -314,35 +363,92 @@ export default function StudentGradesPage() {
 
   const [pendingStepId, setPendingStepId] = useState<string | null>(null)
 
-  function requestStepChange(stepId: string) {
-    if (stepId === selectedStepId) return
-    if (dirtyCount > 0) { setPendingStepId(stepId); return }
+  // Correction C1 : le bandeau dit que la saisie est « toujours à l'écran » ;
+  // après un changement d'étape, c'est faux. « Revenir à la saisie » ne passe
+  // pas par ici : le bandeau reste.
+  function changerEtape(stepId: string) {
+    setCompteRenduSaisie(null)
     setSelectedStepId(stepId)
   }
 
+  function requestStepChange(stepId: string) {
+    if (saving || stepId === selectedStepId) return
+    if (dirtyCount > 0) { setPendingStepId(stepId); return }
+    changerEtape(stepId)
+  }
+
+  // Contexte affiché, relu après l'envoi : une relecture n'est appliquée que
+  // s'il n'a pas changé (R10).
+  const contexteAffiche = useRef({ eleve: enrollmentId, etape: selectedStepId })
+  useEffect(() => {
+    contexteAffiche.current = { eleve: enrollmentId, etape: selectedStepId }
+  }, [enrollmentId, selectedStepId])
+
+  // Lot C (E85) : `Promise.all` s'arrêtait au premier échec, pendant que les
+  // autres requêtes continuaient, et rien n'était relu : l'écran gardait des
+  // notes périmées (une suppression déjà faite était renvoyée). Toutes les
+  // opérations sont maintenant attendues, puis l'étape est relue ; les cases
+  // envoyées encore en attente sont remises par-dessus. Si la relecture
+  // échoue, rien n'est touché (R6).
   const handleSave = async () => {
-    if (hasErrors || dirtyCount === 0) return
+    if (saving || hasErrors || dirtyCount === 0) return
+    const contexte = { ...contexteAffiche.current }
+    const stepId = contexte.etape
+    const { toCreate, toUpdate, toDelete, envoyees } = diff
+    derniereLecture.current += 1
+    const jeton = derniereLecture.current
+    setLoadingGrades(false)
     setSaving(true)
-    try {
-      const ops: Promise<unknown>[] = []
-      // Compteurs created / replaced du serveur (null : ancien message).
-      let createCounts: BulkCreateCounts | null = null
-      if (diff.toCreate.length > 0) ops.push(bulkCreateGrades(diff.toCreate).then(c => { createCounts = c }))
-      diff.toUpdate.forEach(u => ops.push(updateGrade(u.gradeId, u.studentScore)))
-      diff.toDelete.forEach(id => ops.push(deleteGrade(id)))
-      await Promise.all(ops)
-      const parts = [
-        ...bulkCreateParts(diff.toCreate.length, createCounts, false),
-        diff.toUpdate.length && `${diff.toUpdate.length} modifiée${diff.toUpdate.length > 1 ? "s" : ""}`,
-        diff.toDelete.length && `${diff.toDelete.length} retirée${diff.toDelete.length > 1 ? "s" : ""}`,
-      ].filter(Boolean).join(", ")
-      toast({ title: "Notes enregistrées", description: parts })
-      await loadGrades(selectedStepId)
-    } catch (e) {
-      toast({ title: "Échec de l'enregistrement", description: toMessage(e, "lors de l'enregistrement"), variant: "destructive" })
-    } finally {
+    setCompteRenduSaisie(null)
+
+    // Compteurs created / replaced du serveur (null : ancien message).
+    let createCounts: BulkCreateCounts | null = null
+    const operations: Array<() => Promise<unknown>> = []
+    if (toCreate.length > 0) operations.push(async () => { createCounts = await bulkCreateGrades(toCreate) })
+    toUpdate.forEach(u => operations.push(() => updateGrade(u.gradeId, u.studentScore)))
+    toDelete.forEach(id => operations.push(() => deleteGrade(id)))
+
+    const resultat = await envoyerPuisRelire(
+      operations,
+      () => lireEtape(stepId),
+      // Raison affichée sans contexte ajouté (correction C2).
+      (e) => toMessage(e),
+    )
+
+    // Élève ou étape changé pendant l'envoi : la relecture n'appartient plus à
+    // l'écran affiché (R10).
+    if (jeton !== derniereLecture.current || !memeContexte(contexte, contexteAffiche.current)) {
       setSaving(false)
+      return
     }
+
+    let cr: CompteRendu
+    if (resultat.relecture.ok) {
+      const lecture = resultat.relecture.notes
+      const reprise = reprendreApresRelecture(
+        envoyees,
+        baseParCle(lecture.notes, g => cleParEleve(g.classSubjectId, g.sectionId)),
+      )
+      appliquerEtape(lecture, reprise.remises)
+      cr = compteRendu({ relue: true, restantes: reprise.restantes }, resultat.raisonsEchec)
+    } else {
+      cr = compteRendu({ relue: false }, resultat.raisonsEchec, { raisonRelecture: resultat.relecture.raison })
+    }
+
+    if (cr.succes) {
+      const parts = resultat.raisonsEchec.length === 0
+        ? [
+            ...bulkCreateParts(toCreate.length, createCounts, false),
+            toUpdate.length && `${toUpdate.length} modifiée${toUpdate.length > 1 ? "s" : ""}`,
+            toDelete.length && `${toDelete.length} retirée${toDelete.length > 1 ? "s" : ""}`,
+          ].filter(Boolean).join(", ")
+        : cr.texte
+      toast({ title: cr.titre, description: parts })
+    } else {
+      setCompteRenduSaisie(cr)
+      toast({ title: cr.titre, description: cr.texte, variant: "destructive" })
+    }
+    setSaving(false)
   }
 
   // ── Rendu ───────────────────────────────────────────────────────────────
@@ -398,6 +504,7 @@ export default function StudentGradesPage() {
       .split(/[\r\n\t;]+/)
       .map((t) => t.trim())
       .filter(Boolean)
+    if (saving) { e.preventDefault(); return } // aucun collage pendant l'envoi (R8)
     if (tokens.length <= 1) return
     e.preventDefault()
     const start = inputOrder.indexOf(key)
@@ -421,7 +528,9 @@ export default function StudentGradesPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <Button variant="ghost" size="sm" className="mb-1 -ml-2 text-muted-foreground" onClick={() => router.push(`/admin/academic-year/${yearId}/grades`)}>
+          {/* Inactif pendant l'envoi et la relecture (complément Q3 du lot C) :
+              router.push n'est couvert par aucune alerte de sortie. */}
+          <Button variant="ghost" size="sm" className="mb-1 -ml-2 text-muted-foreground" disabled={saving} onClick={() => router.push(`/admin/academic-year/${yearId}/grades`)}>
             <ArrowLeftIcon className="mr-1 h-4 w-4" /> Retour aux notes
           </Button>
           <h1 className="heading-2 break-words text-foreground">{studentName || "Élève sans nom"}</h1>
@@ -467,14 +576,22 @@ export default function StudentGradesPage() {
           )}
         </div>
         <div className="flex items-center gap-3">
-          <Select value={selectedStepId} onValueChange={requestStepChange}>
+          <Select value={selectedStepId} onValueChange={requestStepChange} disabled={saving}>
             <SelectTrigger className="w-[180px]"><SelectValue placeholder="Étape" /></SelectTrigger>
             <SelectContent>
               {steps.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
             </SelectContent>
           </Select>
           <div className="flex flex-col items-end gap-1">
-            <Button onClick={handleSave} disabled={saving || hasErrors || dirtyCount === 0}>
+            {/* Pendant l'envoi, aria-disabled et non disabled : un bouton
+                désactivé perd le focus clavier (R8). handleSave refuse tout
+                second envoi. */}
+            <Button
+              onClick={handleSave}
+              disabled={!saving && (hasErrors || dirtyCount === 0)}
+              aria-disabled={saving || undefined}
+              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            >
               <SaveIcon className="mr-2 h-4 w-4" />
               {saving ? "Enregistrement..." : dirtyCount > 0 ? `Enregistrer (${dirtyCount})` : "Enregistrer"}
             </Button>
@@ -490,6 +607,10 @@ export default function StudentGradesPage() {
           </div>
         </div>
       </div>
+
+      {compteRenduSaisie && (
+        <CompteRenduSaisie compteRendu={compteRenduSaisie} onMasquer={() => setCompteRenduSaisie(null)} />
+      )}
 
       <Card className="border bg-card shadow-sm">
         <CardHeader className="pb-3">
@@ -510,7 +631,8 @@ export default function StudentGradesPage() {
                   key={opt.key}
                   type="button"
                   onClick={() => setScope(opt.key)}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  disabled={saving}
+                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                     scope === opt.key
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -620,6 +742,7 @@ export default function StudentGradesPage() {
                             <Input
                               type="text" inputMode="decimal" autoComplete="off"
                               placeholder="—" disabled={dispensed || exclusionsUnavailable}
+                              readOnly={saving}
                               title={dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
                               value={entry?.value ?? ""}
                               onChange={e => setEntry(key, e.target.value, effectiveMaxScore(cs))}
@@ -679,6 +802,7 @@ export default function StudentGradesPage() {
                                 type="text" inputMode="decimal" autoComplete="off"
                                 placeholder="—"
                                 disabled={dispensed || excluded || exclusionsUnavailable}
+                                readOnly={saving}
                                 title={dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
                                 value={valeurSousMatiere(entry?.value, dispensed, excluded)}
                                 onChange={e => setEntry(key, e.target.value, sec.maxScore)}
@@ -729,7 +853,7 @@ export default function StudentGradesPage() {
             <AlertDialogCancel>Revenir à la saisie</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (pendingStepId) setSelectedStepId(pendingStepId)
+                if (pendingStepId) changerEtape(pendingStepId)
                 setPendingStepId(null)
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

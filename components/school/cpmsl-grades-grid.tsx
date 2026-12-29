@@ -65,6 +65,16 @@ import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
 import { ClasseSalleInfo } from "@/components/school/classe-salle-info"
 import { useUnsavedChangesWarning } from "@/hooks/use-unsaved-changes-warning"
 import { LeftBadge } from "@/components/school/left-badge"
+import {
+  baseParCle,
+  cleParMatiere,
+  casesModifiees,
+  repriseApplicable,
+  saisieApresRelecture,
+  type CaseConservee,
+  type CaseEnvoyee,
+  type Contexte,
+} from "@/lib/grades/saisie-conservee"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -72,6 +82,33 @@ export interface UpdateGradePayload {
   gradeId:      string
   studentScore: number
   gradeType:    'EXAM' | 'HOMEWORK' | 'ORAL'
+}
+
+/**
+ * Saisie à remettre après la relecture qui suit un enregistrement (lot C, E85).
+ * Elle ne s'applique qu'à `notes` (la relecture elle-même, comparée par
+ * identité : tout autre chargement la périme) et dans son `contexte` (R10).
+ */
+export interface RepriseSaisie {
+  notes:    ApiGrade[]
+  /** Cases encore en attente (clé cleParMatiere), avec le texte tapé. */
+  remises:  ReadonlyMap<string, string>
+  /** Saisie du mode non affiché, jamais envoyée, remise telle quelle (Q1). */
+  conservees: readonly CaseConservee[]
+  contexte: Contexte
+}
+
+/** Libellés des deux modes, tels que les boutons de l'écran les affichent. */
+export const LIBELLES_MODE = { global: 'Note globale', sections: 'Par sections' } as const
+
+/**
+ * Saisie du mode non affiché au moment de l'envoi (complément Q1 du lot C) :
+ * elle n'est pas envoyée, elle est conservée et signalée dans le compte rendu.
+ */
+export interface AutreModeSaisie {
+  affiche:    string
+  autre:      string
+  conservees: CaseConservee[]
 }
 
 interface GradeEntry {
@@ -101,12 +138,18 @@ interface CPMSLGradesGridProps {
   selectedStepId:         string
   loadingSession:         boolean
   loadingGrades:          boolean
+  /** Envoi ET relecture : la grille est en lecture seule (R8). */
   saving:                 boolean
   /** Changement de Classe ou de Salle, déjà passé par la garde de saisie. */
   onSelectionChange:      (next: SelectionClasseSalle) => void
   onClassSubjectChange:   (classSubjectId: string) => void
   onStepChange:           (stepId: string) => void
-  onSaveGrades:           (toCreate: CreateGradePayload[], toUpdate: UpdateGradePayload[], toDelete: string[]) => void
+  /**
+   * `envoyees` : les cases en attente envoyées, avec le texte tapé (lot C).
+   * `autreMode` : la saisie du mode non affiché, qui n'est pas envoyée.
+   */
+  onSaveGrades:           (toCreate: CreateGradePayload[], toUpdate: UpdateGradePayload[], toDelete: string[], envoyees: CaseEnvoyee[], autreMode: AutreModeSaisie) => void
+  reprise?:               RepriseSaisie | null
   /**
    * Remonte le nombre de saisies en attente. La page parente en a besoin :
    * Radix demonte le contenu d'un onglet inactif, donc quitter « Saisie »
@@ -159,6 +202,7 @@ export function CPMSLGradesGrid({
   onClassSubjectChange,
   onStepChange,
   onSaveGrades,
+  reprise = null,
   onDirtyChange,
 }: CPMSLGradesGridProps) {
   const { toast } = useToast()
@@ -256,29 +300,48 @@ export function CPMSLGradesGrid({
 
   // ── Pré-remplissage depuis les notes existantes ──────────────────────────
 
+  // Après un enregistrement (lot C, E85), la relecture arrive avec `reprise` :
+  // la grille montre la base relue, sauf les cases envoyées encore en attente,
+  // qui gardent le texte tapé (R1, R2). Le mode Global / Sous-matières choisi
+  // est gardé (R9). Une reprise d'un autre contexte, ou d'un autre chargement,
+  // est ignorée (R10).
   useEffect(() => {
     const newGlobalEntries = new Map<string, GradeEntry>()
     const newSectionEntries = new Map<string, Map<string, GradeEntry>>()
-    let hasGlobalGrades = false
-    let hasSectionGrades = false
-
-    existingGrades
+    const notesDuContexte = existingGrades
       .filter(g => g.classSubjectId === selectedClassSubjectId && g.stepId === selectedStepId)
-      .forEach(g => {
-        const value = String(g.studentScore)
-        if (g.sectionId === null) {
-          newGlobalEntries.set(g.enrollmentId, { enrollmentId: g.enrollmentId, value, isValid: true })
-          hasGlobalGrades = true
-        } else {
-          const studentMap = newSectionEntries.get(g.enrollmentId) ?? new Map<string, GradeEntry>()
-          studentMap.set(g.sectionId, { enrollmentId: g.enrollmentId, value, isValid: true })
-          newSectionEntries.set(g.enrollmentId, studentMap)
-          hasSectionGrades = true
-        }
-      })
+    const hasGlobalGrades = notesDuContexte.some(g => g.sectionId === null)
+    const hasSectionGrades = notesDuContexte.some(g => g.sectionId !== null)
+
+    const repriseValable = repriseApplicable(
+      reprise,
+      existingGrades,
+      { salle: selection.sessionId, matiere: selectedClassSubjectId, etape: selectedStepId },
+    )
+
+    // La saisie du mode non affiché revient telle quelle, validité comprise (Q1).
+    const saisie = saisieApresRelecture(
+      baseParCle(notesDuContexte, g => cleParMatiere(g.enrollmentId, g.sectionId)),
+      repriseValable ? reprise : null,
+      repriseValable && reprise ? reprise.conservees : [],
+    )
+    for (const [cle, { value, isValid, error }] of saisie) {
+      const [enrollmentId, sectionId] = cle.split('::')
+      const entry: GradeEntry = { enrollmentId, value, isValid, error }
+      if (!sectionId) {
+        newGlobalEntries.set(enrollmentId, entry)
+      } else {
+        const studentMap = newSectionEntries.get(enrollmentId) ?? new Map<string, GradeEntry>()
+        studentMap.set(sectionId, entry)
+        newSectionEntries.set(enrollmentId, studentMap)
+      }
+    }
 
     setGradeEntries(newGlobalEntries)
     setSectionEntries(newSectionEntries)
+
+    // Après un enregistrement, le mode Global / Sous-matières choisi n'est pas recalculé (R9).
+    if (repriseValable) return
 
     // Auto-detect mode:
     //   - subject has no sections → 'global' (only option)
@@ -297,7 +360,7 @@ export function CPMSLGradesGrid({
       setEntryMode('sections')
     }
 
-  }, [existingGrades, selectedClassSubjectId, selectedStepId, subjectHasSections])
+  }, [existingGrades, reprise, selection.sessionId, selectedClassSubjectId, selectedStepId, subjectHasSections])
 
 
   // Charge les exclusions uniquement pour la classe + matière + étape active.
@@ -331,6 +394,7 @@ export function CPMSLGradesGrid({
 
   // ── Exclusions editor handlers ────────────────────────────────────────────
   function openExclusionsEditor(enrollment: ApiEnrollment) {
+    if (saving) return
     const current = sousMatieresDispensees(dispenses, enrollment.id)
     setExclusionTarget(enrollment)
     setExclusionDraft(new Set(current))
@@ -398,6 +462,7 @@ export function CPMSLGradesGrid({
   }
 
   function handleGradeChange(enrollmentId: string, value: string) {
+    if (saving) return // envoi ou relecture en cours : lecture seule (R8)
     if (dispensesIndisponibles || dispenseMatiere.has(enrollmentId)) return // dispenses inconnues, ou note conservée non modifiable
     const validation = validateScore(value)
     setGradeEntries(prev => {
@@ -412,6 +477,7 @@ export function CPMSLGradesGrid({
   }
 
   function handleSectionGradeChange(enrollmentId: string, sectionId: string, value: string) {
+    if (saving) return // envoi ou relecture en cours : lecture seule (R8)
     if (dispensesIndisponibles || dispenseMatiere.has(enrollmentId)) return // dispenses inconnues, ou note conservée non modifiable
     const section = subjectSections.find(s => s.id === sectionId)
     const sectionMax = section ? section.maxScore : 0
@@ -619,13 +685,16 @@ export function CPMSLGradesGrid({
 
   function handleSaveGrades() {
     // Dispenses non chargées : on ne sait pas quelles notes compter ou ignorer.
-    if (!selectedClassSubjectId || !selectedStepId || hasErrors || isLocked || dispensesIndisponibles) return
+    if (saving || !selectedClassSubjectId || !selectedStepId || hasErrors || isLocked || dispensesIndisponibles) return
 
     const toCreate: CreateGradePayload[] = []
     const toUpdate: UpdateGradePayload[] = []
     // Une note existante dont la cellule a été vidée est retirée complètement
     // (pas mise à 0) — comme si elle n'avait jamais été saisie.
     const toDelete: string[] = []
+    // Les cases envoyées, avec le texte tapé : celles encore en attente après
+    // la relecture sont remises à l'écran (lot C, E85).
+    const envoyees: CaseEnvoyee[] = []
 
     if (entryMode === 'global') {
       const existingMap = new Map(
@@ -638,8 +707,9 @@ export function CPMSLGradesGrid({
         // Matière dispensée entière : la note reste en base, ni envoyée ni supprimée.
         if (dispenseMatiere.has(enrollmentId)) return
         const existing = existingMap.get(enrollmentId)
+        const cle = cleParMatiere(enrollmentId)
         if (!entry.value?.trim()) {
-          if (existing) toDelete.push(existing.id)
+          if (existing) { toDelete.push(existing.id); envoyees.push({ cle, valeur: '' }) }
           return
         }
         if (!entry.isValid) return
@@ -647,8 +717,10 @@ export function CPMSLGradesGrid({
         if (score === null) return
         if (!existing) {
           toCreate.push({ enrollmentId, classSubjectId: selectedClassSubjectId, stepId: selectedStepId, studentScore: score, gradeType: 'EXAM' })
+          envoyees.push({ cle, valeur: entry.value })
         } else if (score !== Number(existing.studentScore)) {
           toUpdate.push({ gradeId: existing.id, studentScore: score, gradeType: 'EXAM' })
+          envoyees.push({ cle, valeur: entry.value })
         }
       })
     } else {
@@ -670,8 +742,9 @@ export function CPMSLGradesGrid({
           // Don't write grades for sections explicitly excluded for this student.
           if (excluded.has(sectionId)) return
           const existing = existingSectionMap.get(enrollmentId)?.get(sectionId)
+          const cle = cleParMatiere(enrollmentId, sectionId)
           if (!entry.value?.trim()) {
-            if (existing) toDelete.push(existing.id)
+            if (existing) { toDelete.push(existing.id); envoyees.push({ cle, valeur: '' }) }
             return
           }
           if (!entry.isValid) return
@@ -679,15 +752,35 @@ export function CPMSLGradesGrid({
           if (score === null) return
           if (!existing) {
             toCreate.push({ enrollmentId, classSubjectId: selectedClassSubjectId, sectionId, stepId: selectedStepId, studentScore: score, gradeType: 'EXAM' })
+            envoyees.push({ cle, valeur: entry.value })
           } else if (score !== Number(existing.studentScore)) {
             toUpdate.push({ gradeId: existing.id, studentScore: score, gradeType: 'EXAM' })
+            envoyees.push({ cle, valeur: entry.value })
           }
         })
       })
     }
 
     if (toCreate.length === 0 && toUpdate.length === 0 && toDelete.length === 0) return
-    onSaveGrades(toCreate, toUpdate, toDelete)
+
+    // Mode non affiché : jamais envoyé, conservé et signalé (complément Q1).
+    const baseDuContexte = baseParCle(
+      existingGrades.filter(g => g.classSubjectId === selectedClassSubjectId && g.stepId === selectedStepId),
+      g => cleParMatiere(g.enrollmentId, g.sectionId),
+    )
+    const saisieAutreMode: Array<[string, GradeEntry]> = entryMode === 'global'
+      ? [...sectionEntries].flatMap(([enrollmentId, studentMap]) =>
+          [...studentMap].map(([sectionId, e]) => [cleParMatiere(enrollmentId, sectionId), e] as [string, GradeEntry]))
+      : [...gradeEntries].map(([enrollmentId, e]) => [cleParMatiere(enrollmentId), e] as [string, GradeEntry])
+    const autreMode: AutreModeSaisie = {
+      affiche: LIBELLES_MODE[entryMode],
+      autre: LIBELLES_MODE[entryMode === 'global' ? 'sections' : 'global'],
+      conservees: casesModifiees(
+        saisieAutreMode.map(([cle, { value, isValid, error }]) => [cle, { value, isValid, error }] as const),
+        baseDuContexte,
+      ),
+    }
+    onSaveGrades(toCreate, toUpdate, toDelete, envoyees, autreMode)
   }
 
   // ── Navigation clavier de la grille ───────────────────────────────────────
@@ -757,6 +850,8 @@ export function CPMSLGradesGrid({
     rowCount: number,
     applyAt: (row: number, value: string) => void
   ) {
+    // Envoi ou relecture en cours : aucun collage, même d'une seule valeur (R8).
+    if (saving) { e.preventDefault(); return }
     const tokens = e.clipboardData
       .getData('text')
       .split(/[\r\n\t;]+/)
@@ -1121,6 +1216,7 @@ export function CPMSLGradesGrid({
               <Input
                 type="text" inputMode="decimal" autoComplete="off"
                 value={entry?.value || ''} placeholder="—" disabled={isLocked || dispensesIndisponibles}
+                readOnly={saving}
                 onChange={e => handleGradeChange(enrollment.id, e.target.value)}
                 onPaste={e => handleGridPaste(
                   e, rowIndex, 0, filteredEnrollments.length,
@@ -1167,7 +1263,7 @@ export function CPMSLGradesGrid({
               onClick={() => openExclusionsEditor(enrollment)}
               className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               title="Configurer les sous-matières applicables à cet élève"
-              disabled={isLocked || dispensesIndisponibles}
+              disabled={isLocked || dispensesIndisponibles || saving}
             >
               <SettingsIcon className="h-3.5 w-3.5" />
             </button>
@@ -1216,6 +1312,7 @@ export function CPMSLGradesGrid({
                     <Input
                       type="text" inputMode="decimal" autoComplete="off"
                       value={entry?.value || ''} placeholder="—" disabled={isLocked || dispensesIndisponibles}
+                      readOnly={saving}
                       onChange={e => handleSectionGradeChange(enrollment.id, sec.id, e.target.value)}
                       onPaste={e => handleGridPaste(
                         e, rowIndex, colIndex, filteredEnrollments.length,
@@ -1371,6 +1468,7 @@ export function CPMSLGradesGrid({
                 <button
                   type="button"
                   onClick={() => setEntryMode('global')}
+                  disabled={saving}
                   className={cn(
                     "px-3 py-1.5 text-xs font-medium transition-colors",
                     entryMode === 'global'
@@ -1378,11 +1476,12 @@ export function CPMSLGradesGrid({
                       : "text-muted-foreground hover:bg-muted"
                   )}
                 >
-                  Note globale
+                  {LIBELLES_MODE.global}
                 </button>
                 <button
                   type="button"
                   onClick={() => setEntryMode('sections')}
+                  disabled={saving}
                   className={cn(
                     "px-3 py-1.5 text-xs font-medium transition-colors",
                     entryMode === 'sections'
@@ -1390,7 +1489,7 @@ export function CPMSLGradesGrid({
                       : "text-muted-foreground hover:bg-muted"
                   )}
                 >
-                  Par sections ({subjectSections.length})
+                  {LIBELLES_MODE.sections} ({subjectSections.length})
                 </button>
               </div>
             </div>
@@ -1481,10 +1580,14 @@ export function CPMSLGradesGrid({
               ) : (
                 <span />
               )}
+              {/* Pendant l'envoi, aria-disabled et non disabled : un bouton
+                  désactivé perd le focus clavier (R8). handleSaveGrades refuse
+                  tout second envoi. */}
               <Button
-                className="shrink-0"
+                className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                 onClick={handleSaveGrades}
-                disabled={!selectedClassSubjectId || !selectedStepId || hasErrors || saving || dispensesIndisponibles}
+                disabled={!selectedClassSubjectId || !selectedStepId || hasErrors || dispensesIndisponibles}
+                aria-disabled={saving || undefined}
               >
                 {saving ? (
                   <div className="mr-2 h-4 w-4 animate-spin rounded-full border border-primary-foreground border-t-transparent" />
@@ -1545,6 +1648,7 @@ export function CPMSLGradesGrid({
               onChange={onSelectionChange}
               garde={guardContextChange}
               chargement={loadingSession}
+              disabled={saving}
             />
 
             {/* Étape */}
@@ -1553,6 +1657,7 @@ export function CPMSLGradesGrid({
               <Select
                 value={selectedStepId}
                 onValueChange={v => guardContextChange("d'étape", () => onStepChange(v))}
+                disabled={saving}
               >
                 <SelectTrigger id={idEtape}>
                   <div className="flex items-center gap-2">
@@ -1576,7 +1681,7 @@ export function CPMSLGradesGrid({
               <Select
                 value={selectedClassSubjectId}
                 onValueChange={v => guardContextChange("de matière", () => onClassSubjectChange(v))}
-                disabled={!selectedSessionId || loadingSession}
+                disabled={!selectedSessionId || loadingSession || saving}
               >
                 <SelectTrigger id={idMatiere}>
                   <SelectValue placeholder={loadingSession ? "Chargement..." : "Sélectionner une matière"} />
@@ -1607,7 +1712,8 @@ export function CPMSLGradesGrid({
                     key={opt.key}
                     type="button"
                     onClick={() => setSubjectScope(opt.key)}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    disabled={saving}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                       subjectScope === opt.key
                         ? "bg-background text-foreground shadow-sm"
                         : "text-muted-foreground hover:text-foreground"
