@@ -115,7 +115,9 @@ export default function GradesPage() {
     if (comportementSaving || saving) return
     // Changer d'onglet ou de mode démonte la grille : une saisie remise après
     // un échec ne doit pas reparaître au remontage, surtout après « Abandonner ».
-    const appliquer = () => { setRepriseSaisie(null); apply() }
+    // Le bandeau du dernier enregistrement part avec elle (correction C1) ;
+    // « Revenir à la saisie » n'appelle pas `appliquer`, il reste donc.
+    const appliquer = () => { setRepriseSaisie(null); setCompteRenduSaisie(null); apply() }
     if (navDirtyCount === 0) { appliquer(); return }
     setPendingNav({ label, apply: appliquer })
   }
@@ -226,6 +228,9 @@ export default function GradesPage() {
   // est l'onglet affiché, sinon il attend le retour sur Saisie (changerOnglet).
   function handleSelectionChange(next: SelectionClasseSalle) {
     const effet = effetChangementSalle(selection, next)
+    // Correction C1 : le bandeau dit que la saisie est « toujours à l'écran » ;
+    // après un changement de classe ou de salle, c'est faux.
+    setCompteRenduSaisie(null)
     setSelection(next)
     if (!effet.viderAvant) return
     if (effet.charger && activeTab === "notes") handleSessionChange(effet.charger)
@@ -263,11 +268,13 @@ export default function GradesPage() {
   }
 
   function handleClassSubjectChange(id: string) {
+    setCompteRenduSaisie(null) // correction C1, voir handleSelectionChange
     setSelectedClassSubjectId(id)
     if (id && selectedStepId) loadGrades(id, selectedStepId)
   }
 
   function handleStepChange(id: string) {
+    setCompteRenduSaisie(null) // correction C1, voir handleSelectionChange
     setSelectedStepId(id)
     if (selectedClassSubjectId && id) loadGrades(selectedClassSubjectId, id)
   }
@@ -321,7 +328,8 @@ export default function GradesPage() {
     const resultat = await envoyerPuisRelire(
       operations,
       () => fetchGradesForClassSubjectStep(matiere, etape),
-      (e, phase) => toMessage(e, phase === 'envoi' ? "lors de l'enregistrement" : "lors de la relecture des notes"),
+      // Raison affichée sans contexte ajouté (correction C2).
+      (e) => toMessage(e),
     )
 
     // Salle, matière ou étape changée, ou salle vidée, pendant l'envoi : la
@@ -378,6 +386,7 @@ export default function GradesPage() {
   // si c'est celle qui était ouverte : l'étape change, la matière et les
   // notes affichées ne valent plus. handleSessionChange vide avant de charger.
   function handleNavigateToSaisie(sessionId: string, stepId: string) {
+    setCompteRenduSaisie(null) // correction C1, voir handleSelectionChange
     setActiveTab("notes")
     setSelectedStepId(stepId)
     const next = selectionDepuisSession(apiSessions, sessionId)

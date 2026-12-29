@@ -363,10 +363,18 @@ export default function StudentGradesPage() {
 
   const [pendingStepId, setPendingStepId] = useState<string | null>(null)
 
+  // Correction C1 : le bandeau dit que la saisie est « toujours à l'écran » ;
+  // après un changement d'étape, c'est faux. « Revenir à la saisie » ne passe
+  // pas par ici : le bandeau reste.
+  function changerEtape(stepId: string) {
+    setCompteRenduSaisie(null)
+    setSelectedStepId(stepId)
+  }
+
   function requestStepChange(stepId: string) {
     if (saving || stepId === selectedStepId) return
     if (dirtyCount > 0) { setPendingStepId(stepId); return }
-    setSelectedStepId(stepId)
+    changerEtape(stepId)
   }
 
   // Contexte affiché, relu après l'envoi : une relecture n'est appliquée que
@@ -403,7 +411,8 @@ export default function StudentGradesPage() {
     const resultat = await envoyerPuisRelire(
       operations,
       () => lireEtape(stepId),
-      (e, phase) => toMessage(e, phase === "envoi" ? "lors de l'enregistrement" : "lors de la relecture des notes"),
+      // Raison affichée sans contexte ajouté (correction C2).
+      (e) => toMessage(e),
     )
 
     // Élève ou étape changé pendant l'envoi : la relecture n'appartient plus à
@@ -844,7 +853,7 @@ export default function StudentGradesPage() {
             <AlertDialogCancel>Revenir à la saisie</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (pendingStepId) setSelectedStepId(pendingStepId)
+                if (pendingStepId) changerEtape(pendingStepId)
                 setPendingStepId(null)
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
