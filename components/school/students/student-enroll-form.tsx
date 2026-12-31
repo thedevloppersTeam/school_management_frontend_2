@@ -34,7 +34,8 @@ import {
   UserIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { toMessage } from "@/lib/errors";
+import { envoyerPhotoDAnnee, PHOTO_CONSIGNE, PHOTO_FORMATS } from "@/lib/photos/envoi";
+import { inscrireEleve, messagesInscription, refusPhotoInscription } from "@/lib/photos/inscription";
 import { isNisuValid, normalizeNisu, NISU_RULE_LABEL } from "@/lib/nisu";
 import {
   type ApiCustomField,
@@ -61,6 +62,12 @@ interface StudentEnrollFormProps {
   onOpenChange: (open: boolean) => void;
   academicYearId: string;
   onSuccess: () => void;
+  /**
+   * Élève inscrit, mais sa photo ou ses champs personnalisés ne sont pas
+   * enregistrés : la fenêtre reste ouverte pour l'avertissement, la liste peut
+   * déjà se recharger (R11).
+   */
+  onEnrolled?: () => void;
   trigger?: React.ReactNode;
 }
 
@@ -100,7 +107,8 @@ const EMPTY_FORM: FormState = {
   photo: null,
 };
 
-// ─── Constantes photo ──────────────────────────────────────────────────────
+// ─── Constantes des images de champs personnalisés ─────────────────────────
+// La photo de l'élève n'en dépend plus : elle suit lib/photos/envoi.ts (Q3).
 const PHOTO_MAX_SIZE_MB = 2;
 const PHOTO_MAX_SIZE_BYTES = PHOTO_MAX_SIZE_MB * 1024 * 1024;
 const PHOTO_ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/jpg", "image/webp"];
@@ -122,12 +130,15 @@ export function StudentEnrollForm({
   onOpenChange,
   academicYearId,
   onSuccess,
+  onEnrolled,
   trigger,
 }: StudentEnrollFormProps) {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  // Élève inscrit, suites refusées (photo, champs personnalisés) : R11.
+  const [avertissements, setAvertissements] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoSubmitting, setPhotoSubmitting] = useState(false);
@@ -286,16 +297,10 @@ export function StudentEnrollForm({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Validation type
-    if (!PHOTO_ACCEPTED_TYPES.includes(file.type)) {
-      setPhotoError("Format invalide. Utilisez PNG ou JPG.");
-      e.target.value = "";
-      return;
-    }
-
-    // Validation taille
-    if (file.size > PHOTO_MAX_SIZE_BYTES) {
-      setPhotoError(`La photo ne doit pas dépasser ${PHOTO_MAX_SIZE_MB} Mo.`);
+    // Mêmes limites que la photo d'année (Q3) : 5 Mo ; JPG, PNG ou WEBP.
+    const refus = refusPhotoInscription(file);
+    if (refus) {
+      setPhotoError(refus);
       e.target.value = "";
       return;
     }
@@ -346,18 +351,13 @@ export function StudentEnrollForm({
     form.motherName.trim() !== "" &&
     form.phone1.trim() !== "";
 
+  // Photo de l'année de l'inscription : une seule requête (lib/photos/envoi.ts),
+  // le serveur pose lui-même la photo de profil (lot A).
   const uploadPromotionPhoto = async (studentId: string, file: File): Promise<void> => {
-    const fd = new FormData();
-    fd.append("photo", file);
-    fd.append("studentId", studentId);
-    fd.append("academicYearId", academicYearId);
-    const res = await fetch("/api/promotion-photos/upload", {
-      method: "POST",
-      credentials: "include",
-      body: fd,
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.message || `Échec de l'envoi de la photo (HTTP ${res.status})`);
+    const issue = await envoyerPhotoDAnnee({ fichier: file, studentId, academicYearId });
+    if (!issue.ok) {
+      throw new Error(issue.sessionExpiree ? "la session a expiré pendant l'envoi" : issue.message);
+    }
   };
 
   const uploadCustomImage = async (file: File): Promise<string> => {
@@ -373,9 +373,13 @@ export function StudentEnrollForm({
     return data?.photoUrl ?? data?.imageUrl ?? "";
   };
 
-  // ─── Submit — un seul appel, transaction atomique côté backend ───────────
+  // ─── Submit — inscription (transaction côté backend), puis photo et champs ─
+  // L'inscription est la seule étape dont l'échec veut dire « non inscrit ».
+  // Ensuite, un refus de la photo ou des champs n'annule rien : l'élève est
+  // inscrit, le formulaire est vidé (un nouvel envoi ne peut pas le
+  // réinscrire) et l'avertissement dit ce qui manque (D5, R11).
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || submitting) return;
     const customPayloadBase = buildCustomPayload();
     if (customPayloadBase === null) {
       setApiError("Un ou plusieurs champs personnalisés obligatoires sont vides.");
@@ -385,69 +389,94 @@ export function StudentEnrollForm({
     setSubmitting(true);
     setApiError(null);
     setSuccessMsg(null);
+    setAvertissements([]);
+    const nom = `${form.firstName.trim()} ${form.lastName.trim()}`.trim();
+    const photoChoisie = photoFile;
 
     try {
-      const result = await apiFetch<{
-        enrollment?: { student?: { id?: string } };
-      }>("/api/students/enroll", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          nisu: normalizeNisu(form.nisu),
-          firstName: form.firstName.trim(),
-          lastName: form.lastName.trim(),
-          birthDate: form.birthDate,
-          // Sexe : omis du payload quand il n'est pas renseigne.
-          ...(form.gender && { gender: form.gender }),
-          classSessionId: form.classSessionId,
-          // Filière : envoyée uniquement pour un niveau à filière
-          trackId: selectedClassHasTrack ? form.trackId : null,
-          fatherName: form.fatherName.trim(),
-          motherName: form.motherName.trim(),
-          phone1: form.phone1.trim(),
-          phone2: form.phone2.trim(),
-          address: form.address.trim(),
-          parentsEmail: form.parentsEmail.trim(),
-        }),
+      const issue = await inscrireEleve({
+        inscrire: async () => {
+          const result = await apiFetch<{
+            enrollment?: { student?: { id?: string } };
+          }>("/api/students/enroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              nisu: normalizeNisu(form.nisu),
+              firstName: form.firstName.trim(),
+              lastName: form.lastName.trim(),
+              birthDate: form.birthDate,
+              // Sexe : omis du payload quand il n'est pas renseigne.
+              ...(form.gender && { gender: form.gender }),
+              classSessionId: form.classSessionId,
+              // Filière : envoyée uniquement pour un niveau à filière
+              trackId: selectedClassHasTrack ? form.trackId : null,
+              fatherName: form.fatherName.trim(),
+              motherName: form.motherName.trim(),
+              phone1: form.phone1.trim(),
+              phone2: form.phone2.trim(),
+              address: form.address.trim(),
+              parentsEmail: form.parentsEmail.trim(),
+            }),
+          });
+          const studentId = result?.enrollment?.student?.id;
+          if (!studentId) {
+            throw new Error("Le serveur n'a pas retourné l'identifiant de l'élève.");
+          }
+          return studentId;
+        },
+        envoyerPhoto: photoChoisie
+          ? async (studentId) => {
+              setPhotoSubmitting(true);
+              try {
+                await uploadPromotionPhoto(studentId, photoChoisie);
+              } finally {
+                setPhotoSubmitting(false);
+              }
+            }
+          : null,
+        enregistrerChamps: async (studentId) => {
+          const finalPayload: CustomValuePayload[] = [...customPayloadBase];
+          for (const group of customGroups) {
+            for (const field of group.fields) {
+              if (field.type !== "IMAGE" || !isFieldVisible(field)) continue;
+              const raw = customValues[field.id];
+              if (!(raw instanceof File)) continue;
+              const imageUrl = await uploadCustomImage(raw);
+              if (imageUrl) finalPayload.push({ fieldId: field.id, imageUrl });
+            }
+          }
+          if (finalPayload.length > 0) {
+            await apiFetch("/api/student-form-fields/values/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ studentId, values: finalPayload }),
+            });
+          }
+        },
       });
 
-      const studentId = result?.enrollment?.student?.id;
-      if (!studentId) {
-        throw new Error("Le serveur n'a pas retourné l'identifiant de l'élève.");
+      if (issue.etat === "ECHEC") {
+        // Élève NON inscrit : le formulaire garde la saisie pour la corriger.
+        setApiError(issue.message);
+        return;
       }
 
-      if (photoFile) {
-        setPhotoSubmitting(true);
-        await uploadPromotionPhoto(studentId, photoFile);
-        setPhotoSubmitting(false);
-      }
-
-      const finalPayload: CustomValuePayload[] = [...customPayloadBase];
-      for (const group of customGroups) {
-        for (const field of group.fields) {
-          if (field.type !== "IMAGE" || !isFieldVisible(field)) continue;
-          const raw = customValues[field.id];
-          if (!(raw instanceof File)) continue;
-          const imageUrl = await uploadCustomImage(raw);
-          if (imageUrl) finalPayload.push({ fieldId: field.id, imageUrl });
-        }
-      }
-
-      if (finalPayload.length > 0) {
-        await apiFetch("/api/student-form-fields/values/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ studentId, values: finalPayload }),
-        });
-      }
-
-      setSuccessMsg(`${form.firstName} ${form.lastName} inscrit(e) avec succès.`);
+      const messages = messagesInscription(issue, nom);
       setForm(EMPTY_FORM);
       setPhotoFile(null);
       setCustomValues({});
-      onSuccess();
-    } catch (err) {
-      setApiError(toMessage(err, "lors de l'inscription de l'élève"));
+      const input = document.getElementById("enroll-photo") as HTMLInputElement | null;
+      if (input) input.value = "";
+
+      if (messages.avertissements.length === 0) {
+        setSuccessMsg(`${nom} inscrit(e) avec succès.`);
+        onSuccess();
+        return;
+      }
+      setSuccessMsg(messages.succes);
+      setAvertissements(messages.avertissements);
+      onEnrolled?.();
     } finally {
       setPhotoSubmitting(false);
       setSubmitting(false);
@@ -615,6 +644,7 @@ export function StudentEnrollForm({
     if (!v) {
       setApiError(null);
       setSuccessMsg(null);
+      setAvertissements([]);
       setPhotoError(null);
     }
     onOpenChange(v);
@@ -650,6 +680,24 @@ export function StudentEnrollForm({
             </div>
           )}
 
+          {/* ── Élève inscrit, suites refusées (R11) ─────────────────────── */}
+          {avertissements.length > 0 && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-soft p-3 font-sans text-sm text-warning-ink"
+            >
+              <AlertTriangleIcon
+                className="h-4 w-4 mt-0.5 flex-shrink-0"
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                {avertissements.map((a) => (
+                  <p key={a}>{a}</p>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* ── Bandeau erreur API ─────────────────────────────────────── */}
           {apiError && (
             <div
@@ -674,7 +722,7 @@ export function StudentEnrollForm({
                 <Label htmlFor="enroll-photo" className={FIELD_LABEL_CLASS}>
                   Photo
                   <span className={FIELD_HINT_CLASS}>
-                    optionnel — PNG ou JPG, max {PHOTO_MAX_SIZE_MB} Mo
+                    optionnel — {PHOTO_CONSIGNE}
                   </span>
                 </Label>
 
@@ -718,7 +766,7 @@ export function StudentEnrollForm({
                     <input
                       id="enroll-photo"
                       type="file"
-                      accept={PHOTO_ACCEPTED_TYPES.join(",")}
+                      accept={PHOTO_FORMATS.join(",")}
                       onChange={handlePhotoUpload}
                       className="sr-only"
                       aria-describedby="enroll-photo-error"

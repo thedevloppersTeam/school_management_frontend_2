@@ -59,6 +59,9 @@ import { libelleClasseSalle } from "@/lib/classes/labels"
 import { cn } from "@/lib/utils"
 import { normalizeUploadUrl } from "@/lib/upload-url"
 import { LeftBadge } from "@/components/school/left-badge"
+import { PromotionPhotoModal, type PhotoEnvoyee } from "@/components/school/promotion-photo-modal"
+import { lirePhotosDeLEleve, type PhotoEnregistree } from "@/lib/photos/lecture"
+import { dateDEnvoi } from "@/lib/photos/journal"
 import { departureReasonLabel } from "@/lib/departures/departures"
 import { formatFrenchLongDate } from "@/lib/date-format"
 
@@ -811,7 +814,10 @@ export default function StudentTranscriptPage() {
 
   const [student, setStudent] = useState<StudentDetail | null>(null)
   const [summaries, setSummaries] = useState<EnrollmentSummary[]>([])
-  const [photosByYear, setPhotosByYear] = useState<Map<string, string>>(new Map())
+  // Photo de chaque année (R6), par academicYearId. null : lecture en échec ;
+  // l'écran dit alors « photos indisponibles », jamais « aucune photo ».
+  const [photosByYear, setPhotosByYear] = useState<Map<string, PhotoEnregistree> | null>(new Map())
+  const [photoCible, setPhotoCible] = useState<{ academicYearId: string; libelle: string } | null>(null)
   const [expandedItems, setExpandedItems] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
@@ -827,12 +833,16 @@ export default function StudentTranscriptPage() {
 
       const [allEnrollments, photos] = await Promise.all([
         apiFetch<ApiEnrollment[]>(`/api/enrollments?studentId=${studentId}`),
-        apiFetch<Array<{ academicYearId: string; photoUrl: string }>>(
-          `/api/promotion-photos?studentId=${studentId}`
-        ).catch(() => [] as Array<{ academicYearId: string; photoUrl: string }>),
+        apiFetch<unknown>(`/api/promotion-photos/eleves/${encodeURIComponent(studentId)}`)
+          .then(lirePhotosDeLEleve)
+          .catch(() => null),
       ])
 
-      setPhotosByYear(new Map(photos.map((p) => [p.academicYearId, p.photoUrl])))
+      setPhotosByYear(
+        photos
+          ? new Map(photos.annees.flatMap((a) => (a.photo ? [[a.academicYearId, a.photo] as const] : [])))
+          : null
+      )
 
       /*
        * Les inscriptions TRANSFERRED sortent du releve.
@@ -868,6 +878,15 @@ export default function StudentTranscriptPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  // Après un envoi : mise à jour sur place, sans recharger la page. La photo
+  // de profil (avatar de la fiche) est celle RENDUE par le serveur (R3).
+  const handlePhotoEnvoyee = useCallback((envoi: PhotoEnvoyee) => {
+    setPhotosByYear((prev) => new Map(prev ?? []).set(envoi.academicYearId, envoi.photo))
+    setStudent((prev) =>
+      prev && envoi.photoDeProfil ? { ...prev, user: { ...prev.user, profilePhoto: envoi.photoDeProfil } } : prev
+    )
+  }, [])
 
   // Rendu dans les trois états : sans lui, le clavier n'avait aucune
   // échappatoire tant que les trois vagues de chargement n'étaient pas revenues.
@@ -991,7 +1010,10 @@ export default function StudentTranscriptPage() {
               {summaries.map((summary) => {
                 const e = summary.enrollment
                 const { classe, salle } = libelleClasseSalle(e.classSession)
-                const yearPhoto = photosByYear.get(e.classSession.academicYear.id)
+                const annee = e.classSession.academicYear
+                const photoAnnee = photosByYear?.get(annee.id) ?? null
+                const yearPhoto = photoAnnee?.photoUrl
+                const envoyeeLe = dateDEnvoi(photoAnnee?.uploadedAt)
                 return (
                   <AccordionItem key={e.id} value={e.id} className="border-b last:border-b-0">
                     <AccordionTrigger className="rounded-md px-3 py-3 transition-colors hover:bg-muted hover:no-underline">
@@ -1030,25 +1052,38 @@ export default function StudentTranscriptPage() {
                         </p>
                       )}
 
-                      {/* Promotion photo + step summary */}
+                      {/* Photo de CETTE année (R6) + résumé des étapes */}
                       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start">
-                        <div className="shrink-0">
+                        <div className="flex w-36 shrink-0 flex-col items-center gap-1.5">
                           {yearPhoto ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
                               src={normalizeUploadUrl(yearPhoto)}
-                              alt={`Photo de promotion ${e.classSession.academicYear.yearString}`}
+                              alt={`Photo ${annee.yearString}`}
                               className="h-28 w-28 rounded-md object-cover ring-1 ring-border"
                             />
                           ) : (
-                            <div className="flex h-28 w-28 flex-col items-center justify-center rounded-md border border-dashed bg-muted/30 text-xs text-muted-foreground">
-                              <UserIcon className="mb-1 h-6 w-6 opacity-60" />
-                              <span>Aucune photo</span>
+                            <div className="flex h-28 w-28 flex-col items-center justify-center rounded-md border border-dashed bg-muted/30 px-2 text-center text-xs text-muted-foreground">
+                              <UserIcon className="mb-1 h-6 w-6 opacity-60" aria-hidden="true" />
+                              <span>{photosByYear ? "Aucune photo" : "Photos indisponibles"}</span>
                             </div>
                           )}
-                          <p className="mt-1 text-center text-xs uppercase tracking-wide text-muted-foreground">
-                            Promotion {e.classSession.academicYear.yearString}
+                          <p className="text-center text-xs uppercase tracking-wide text-muted-foreground">
+                            Photo {annee.yearString}
                           </p>
+                          {envoyeeLe && (
+                            <p className="text-center text-2xs text-muted-foreground">Envoyée le {envoyeeLe}</p>
+                          )}
+                          {photosByYear && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-auto whitespace-normal py-1 text-xs"
+                              onClick={() => setPhotoCible({ academicYearId: annee.id, libelle: annee.yearString })}
+                            >
+                              {yearPhoto ? `Corriger la photo ${annee.yearString}` : `Ajouter la photo ${annee.yearString}`}
+                            </Button>
+                          )}
                         </div>
 
                         <div className="flex-1">
@@ -1091,6 +1126,20 @@ export default function StudentTranscriptPage() {
 
         </CardContent>
       </Card>
+
+      {photoCible && (
+        <PromotionPhotoModal
+          open
+          onOpenChange={(o) => !o && setPhotoCible(null)}
+          studentId={student.id}
+          studentName={`${student.user.firstname} ${student.user.lastname}`.trim()}
+          studentCode={student.studentCode}
+          academicYearId={photoCible.academicYearId}
+          academicYearLabel={photoCible.libelle}
+          currentPhotoUrl={photosByYear?.get(photoCible.academicYearId)?.photoUrl ?? null}
+          onUploaded={handlePhotoEnvoyee}
+        />
+      )}
     </div>
   )
 }

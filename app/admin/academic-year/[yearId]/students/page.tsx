@@ -60,6 +60,7 @@ import { CorrectAssignmentBatchModal } from "@/components/school/correct-assignm
 import { DeclareDepartureModal, CancelDepartureModal } from "@/components/school/departure-modals"
 import Link from "next/link"
 import { LeftBadge } from "@/components/school/left-badge"
+import { normalizeUploadUrl } from "@/lib/upload-url"
 import {
   DEFAULT_PRESENCE_FILTER,
   PRESENCE_FILTERS,
@@ -534,6 +535,7 @@ export default function StudentsManagementPage() {
                 onOpenChange={setEnrollOpen}
                 academicYearId={yearId}
                 onSuccess={() => { setEnrollOpen(false); loadStudents() }}
+                onEnrolled={() => { loadStudents() }}
                 trigger={
                   <Button size="sm" onClick={() => setEnrollOpen(true)}>
                     <PlusIcon className="mr-2 h-4 w-4" />
@@ -682,7 +684,7 @@ export default function StudentsManagementPage() {
                       )}
                       <TableCell className={cn(isArchived && "pl-6")}>
                         <Avatar className="h-9 w-9">
-                          <AvatarImage src={student.profilePhoto} />
+                          <AvatarImage src={normalizeUploadUrl(student.profilePhoto)} />
                           <AvatarFallback className="bg-muted text-muted-foreground">
                             <UserIcon className="h-4 w-4" />
                           </AvatarFallback>

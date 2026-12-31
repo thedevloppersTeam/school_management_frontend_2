@@ -18,6 +18,7 @@ import { safeFetch } from "@/lib/api/safe-fetch"
 import { invalidateExclusionsCache as invalidateStepExclusions } from "@/lib/api/step-exclusions"
 import { fetchRoomResults, invalidateRoomResults, type ResultsScope } from "@/lib/api/results"
 import { bulletinFiguresFromResults } from "@/lib/bulletin/from-results"
+import { lirePhotosDeLEleve, photoPourDocument } from "@/lib/photos/lecture"
 
 /**
  * Appelée par components/school/cpmsl-grades-grid.tsx quand une dispense
@@ -42,12 +43,6 @@ type SchoolInfoPayload = {
   email?: string | null
   logo?: string | null
   logoUrl?: string | null
-}
-
-type PromotionPhotoPayload = {
-  academicYearId?: string | null
-  studentId?: string | null
-  photoUrl?: string | null
 }
 
 type StudentPayload = {
@@ -381,7 +376,7 @@ export async function buildBulletinData(params: {
     behaviorRaw,
     attitudesRaw,
     schoolInfo,
-    promotionPhotos,
+    photosRaw,
     enrollmentContext,
     academicYear,
     stepResults,
@@ -390,7 +385,13 @@ export async function buildBulletinData(params: {
     safeFetch<unknown>(`/api/behaviors?enrollmentId=${enrollmentId}&stepId=${stepId}`, null),
     safeFetch<unknown>(`/api/attitudes?academicYearId=${yearId}`, []),
     safeFetch<SchoolInfoPayload | null>('/api/school-info', null),
-    safeFetch<PromotionPhotoPayload[]>(`/api/promotion-photos?studentId=${studentId}`, []),
+    // Photo du document (chantier 3, lot B, R8) : règle du serveur pour l'année
+    // du bulletin. Une panne ne fait pas échouer le bulletin (repli : photo de
+    // profil), comme avant le lot.
+    safeFetch<unknown>(
+      `/api/promotion-photos/eleves/${encodeURIComponent(studentId)}?academicYearId=${encodeURIComponent(yearId)}`,
+      null,
+    ),
     safeFetch<EnrollmentContextPayload | null>(`/api/enrollments/${enrollmentId}`, null),
     safeFetch<AcademicYearPayload | null>(`/api/academic-years/${yearId}`, null),
     fetchRoomResults(classSessionId, stepId, resultsScope),
@@ -419,7 +420,7 @@ export async function buildBulletinData(params: {
 
   // 6. Comportement
   const comportement = buildComportement(behavior, attitudes)
-  const promotionPhoto = promotionPhotos.find(p => p.academicYearId === yearId) ?? promotionPhotos[0]
+  const photoUrl = photoPourDocument(lirePhotosDeLEleve(photosRaw), student?.user?.profilePhoto)
   const schoolName = schoolInfo?.name ?? schoolInfo?.nom ?? schoolInfo?.schoolName
   const logoUrl = schoolInfo?.logoUrl ?? schoolInfo?.logo ?? ''
   const enrollmentAcademicYear = enrollmentContext?.classSession?.academicYear
@@ -444,7 +445,7 @@ export async function buildBulletinData(params: {
     periode:       stepName,
     code:          student?.studentCode ?? '',
     nisu:          student?.nisu        ?? '',
-    photoUrl:      promotionPhoto?.photoUrl ?? student?.user?.profilePhoto ?? undefined,
+    photoUrl:      photoUrl ?? undefined,
 
     rubrique1Name:  normalizeRubriqueLabel(1),
     rubrique1Poids: '70%',

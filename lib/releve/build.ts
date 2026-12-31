@@ -1,6 +1,11 @@
 /**
  * Relevé de notes — lecture des données et assemblage (R-REL-7, G8, G10).
  *
+ * G8 révisée (chantier 3, lot B, décision d'Edy du 2026-12-28) : la photo est
+ * `photoDuDocument` du serveur pour l'année du relevé (son année, sinon la plus
+ * récente d'avant, sinon la plus proche d'après), sinon la photo de profil,
+ * sinon aucune. Comme le bulletin.
+ *
  * Référence : docs/GABARIT-RELEVE.md (v0.3), hors dépôt.
  *
  * R-REL-7 : toute lecture en échec REFUSE le relevé. Jamais « - » ni 0 à la
@@ -20,7 +25,6 @@ import {
   SEUIL_REUSSITE,
   buildDisciplineGroup,
   buildSubjectGroups,
-  choosePhoto,
   formatBirthDate,
   formatYearRange,
   legend,
@@ -28,6 +32,7 @@ import {
   scopeClassSubjects,
 } from './compute'
 import { splitColumns } from './columns'
+import { lirePhotosDeLEleve, photoPourDocument } from '@/lib/photos/lecture'
 import {
   ReleveUnavailableError,
   TIRET,
@@ -36,7 +41,6 @@ import {
   type ApiEnrollmentRow,
   type ApiExclusionRow,
   type ApiGradeRow,
-  type ApiPromotionPhotoRow,
   type ApiSchoolInfoRow,
   type ApiStepExemptionRow,
   type ApiStudentRow,
@@ -153,7 +157,7 @@ export async function buildReleveData(studentId: string, enrollmentId: string): 
   const [classSubjectsRaw, exemptionsRaw, photosRaw, schoolInfo, perStep] = await Promise.all([
     read<unknown>(`/api/class-subjects?classSessionId=${enc(classSessionId)}`),
     read<unknown>(`/api/enrollments/${enc(enrollmentId)}/step-exemptions`),
-    read<unknown>(`/api/promotion-photos?studentId=${enc(studentId)}`),
+    read<unknown>(`/api/promotion-photos/eleves/${enc(studentId)}?academicYearId=${enc(academicYearId)}`),
     readOrAbsent<ApiSchoolInfoRow>('/api/school-info'),
     Promise.all(
       readSteps.map(async (step) => {
@@ -201,13 +205,17 @@ export async function buildReleveData(studentId: string, enrollmentId: string): 
   })
   const { left, right } = splitColumns(groups, discipline)
 
+  // R-REL-7 : une réponse illisible vaut une lecture en échec.
+  const photos = lirePhotosDeLEleve(photosRaw)
+  if (!photos || photos.photoDuDocument === undefined) throw new ReleveUnavailableError('indisponible')
+
   const user = student.user
   return {
     identity: {
       prenom: text(user.firstname),
       nom: text(user.lastname).toLocaleUpperCase('fr'),
       dateNaissance,
-      photoUrl: choosePhoto(asArray<ApiPromotionPhotoRow>(photosRaw), academicYearId, user.profilePhoto),
+      photoUrl: photoPourDocument(photos, user.profilePhoto),
       niveau: libelleClasseSalle(session).classe,
       anneeScolaire: formatYearRange(year.yearString),
     },

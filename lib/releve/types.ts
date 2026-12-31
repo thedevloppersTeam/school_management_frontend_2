@@ -191,11 +191,6 @@ export interface ApiBehaviorRow {
   respectUniforme?: number | null
 }
 
-export interface ApiPromotionPhotoRow {
-  academicYearId?: string | null
-  photoUrl?: string | null
-}
-
 export interface ApiStepExemptionRow {
   stepId: string
 }
