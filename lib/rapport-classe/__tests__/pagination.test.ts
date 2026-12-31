@@ -6,8 +6,12 @@ import { describe, expect, it } from 'vitest'
 import {
   decouper,
   largeurs,
+  LARGEUR_TABLEAU_PX,
   LARGEUR_UTILE_PX,
+  MATIERE_PX,
+  MATIERES_TITRES,
   maximumMatieres,
+  NOMS_PX,
   RESERVE_PX,
   type Bloc,
   type MesuresGroupe,
@@ -171,11 +175,11 @@ describe('découpe (C2, C4)', () => {
 describe('largeurs (C3)', () => {
   it('espaces normaux tant que tout tient', () => {
     const l = largeurs(10)
-    expect(l).toMatchObject({ ok: true, mode: 'normal', espace: 10 })
+    expect(l).toMatchObject({ ok: true, mode: 'normal', espace: 6 })
   })
   it('espaces réduits ensuite', () => {
     const n = maximumMatieres('normal') + 1
-    expect(largeurs(n)).toMatchObject({ ok: true, mode: 'compact', espace: 4 })
+    expect(largeurs(n)).toMatchObject({ ok: true, mode: 'compact', espace: 2 })
   })
   it('refus au-delà : rien de coupé à droite', () => {
     const n = maximumMatieres('compact') + 1
@@ -188,5 +192,91 @@ describe('largeurs (C3)', () => {
       const total = Object.values(l.fixes).reduce((s, v) => s + v, 0) + n * l.matiere
       expect(total).toBeLessThanOrEqual(LARGEUR_UTILE_PX)
     }
+  })
+})
+
+describe('largeurs, correction de mise en page (C1 à C3)', () => {
+  /** Largeurs d'avant la correction (commit 43c985c), mode normal : nom 130, prénom 110, jusqu'à 13 matières. */
+  const AVANT_NORMAL = { nom: 130, prenom: 110, maximum: 13 }
+
+  const total = (l: Extract<ReturnType<typeof largeurs>, { ok: true }>, n: number) =>
+    Object.values(l.fixes).reduce((s, v) => s + v, 0) + n * l.matiere
+
+  // Valeurs attendues, en px : [colonnes, mode, matière, nom, prénom].
+  it.each([
+    [1, 'normal', 68, 210, 180],
+    [6, 'normal', 68, 210, 180],
+    [12, 'compact', 68, 146, 126],
+    [13, 'compact', 58, 179, 155],
+    [14, 'compact', 58, 148, 128],
+    [19, 'compact', 49, 84, 73],
+    [20, 'compact', 47, 80, 68],
+  ] as const)('%i colonne(s) : %s, matière %i px, nom %i px, prénom %i px', (n, mode, matiere, nom, prenom) => {
+    const l = largeurs(n)
+    if (!l.ok) throw new Error(`refus à ${n}`)
+    expect({ mode: l.mode, matiere: l.matiere, nom: l.fixes.nom, prenom: l.fixes.prenom }).toEqual({ mode, matiere, nom, prenom })
+    expect(total(l, n)).toBeLessThanOrEqual(LARGEUR_TABLEAU_PX)
+  })
+
+  it('21 colonnes : refus, PDF bloqué (maximum 20)', () => {
+    expect(largeurs(21)).toEqual({ ok: false, matieres: 21, maximum: 20 })
+  })
+
+  it('C3 : le mode réduit accepte 20 colonnes, matière au plancher de 47 px ou plus', () => {
+    expect(maximumMatieres('compact')).toBe(20)
+    for (let n = maximumMatieres('normal') + 1; n <= 20; n++) {
+      const l = largeurs(n)
+      if (!l.ok) throw new Error(`refus à ${n}`)
+      expect(l.mode).toBe('compact')
+      expect(l.matiere).toBeGreaterThanOrEqual(MATIERE_PX.plancher)
+      expect(l.matiere).toBeLessThanOrEqual(n <= MATIERES_TITRES ? MATIERE_PX.normal : MATIERE_PX.compact)
+    }
+  })
+
+  it('C2 : matière à la largeur de son contenu en normal (68 px), noms bornés à 210 et 180 px', () => {
+    for (let n = 0; n <= 20; n++) {
+      const l = largeurs(n)
+      if (!l.ok) throw new Error(`refus à ${n}`)
+      if (l.mode === 'normal' && n > 0) expect(l.matiere).toBe(MATIERE_PX.normal)
+      expect(l.fixes.nom).toBeLessThanOrEqual(NOMS_PX.max.nom)
+      expect(l.fixes.prenom).toBeLessThanOrEqual(NOMS_PX.max.prenom)
+      expect(l.fixes.nom).toBeGreaterThanOrEqual(NOMS_PX.min[l.mode].nom)
+      expect(l.fixes.prenom).toBeGreaterThanOrEqual(NOMS_PX.min[l.mode].prenom)
+    }
+  })
+
+  it('noms jamais plus étroits qu’avant en mode normal', () => {
+    for (let n = 0; n <= AVANT_NORMAL.maximum; n++) {
+      const l = largeurs(n)
+      if (!l.ok || l.mode !== 'normal') continue
+      expect(l.fixes.nom).toBeGreaterThanOrEqual(AVANT_NORMAL.nom)
+      expect(l.fixes.prenom).toBeGreaterThanOrEqual(AVANT_NORMAL.prenom)
+    }
+  })
+
+  it('jusqu’à 13 colonnes (ancienne limite du mode normal), noms au moins aussi larges qu’avant, même en mode réduit', () => {
+    for (let n = 0; n <= AVANT_NORMAL.maximum; n++) {
+      const l = largeurs(n)
+      if (!l.ok) throw new Error(`refus à ${n}`)
+      expect(l.fixes.nom).toBeGreaterThanOrEqual(AVANT_NORMAL.nom)
+      expect(l.fixes.prenom).toBeGreaterThanOrEqual(AVANT_NORMAL.prenom)
+    }
+  })
+})
+
+
+describe('largeurs, titres de colonnes (T4)', () => {
+  it('10 et 11 colonnes : inchangées, mode normal, matière à 68 px', () => {
+    for (const n of [10, 11]) expect(largeurs(n)).toMatchObject({ ok: true, mode: 'normal', matiere: MATIERE_PX.normal })
+  })
+  it('12 colonnes : 58 px ne suffisent pas (« Philosophie » 61,2 px), matière élargie à 68 px, noms au moins 130 et 110 px', () => {
+    const l = largeurs(12)
+    if (!l.ok) throw new Error('refus à 12')
+    expect(l.matiere).toBe(68)
+    expect(l.fixes.nom).toBeGreaterThanOrEqual(130)
+    expect(l.fixes.prenom).toBeGreaterThanOrEqual(110)
+  })
+  it('au-delà de 12 colonnes : largeurs de la correction, inchangées', () => {
+    expect(largeurs(13)).toMatchObject({ ok: true, mode: 'compact', matiere: MATIERE_PX.compact })
   })
 })

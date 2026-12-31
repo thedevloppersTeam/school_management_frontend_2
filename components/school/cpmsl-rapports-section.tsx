@@ -4,9 +4,8 @@
  * Rapport statistique de classe — SÉLECTION ET CHARGEMENT (chantier 4, lot B).
  *
  * L'écran affiche les chiffres du serveur (GET /api/rapports-classe, D-107) :
- * il ne calcule plus aucune moyenne, aucun rang, aucune mention. Seul le code
- * de chaque matière est lu à part (fetchClassSubjects), pour l'en-tête des
- * colonnes ; une lecture en échec affiche le nom, sans bloquer le rapport.
+ * il ne calcule plus aucune moyenne, aucun rang, aucune mention. Titres des
+ * colonnes : nom court de la matière, tiré du rapport (lib/rapport-classe/nom-court.ts).
  *
  * - Présentation : lib/rapport-classe/present.ts (fonctions pures).
  * - Pages et PDF 8½ × 14 : components/school/rapport-classe/rapport-classe-feuille.tsx,
@@ -40,9 +39,8 @@ import {
   type AcademicYearStep,
   type ClassSession,
 } from "@/lib/api/dashboard"
-import { fetchClassSubjects } from "@/lib/api/grades"
 import { fetchRapportClasse, type RapportClasse } from "@/lib/api/rapports-classe"
-import { construireVue, messageDErreur, MENTION_PROVISOIRE, type RapportVue } from "@/lib/rapport-classe/present"
+import { construireVue, ECHEC_CHARGEMENT, messageDErreur, MENTION_PROVISOIRE, type RapportVue } from "@/lib/rapport-classe/present"
 import { decouper, largeurs as calculerLargeurs, PAGE_PX, type MesuresRapport } from "@/lib/rapport-classe/pagination"
 import { downloadRapportPdf } from "@/lib/rapport-classe/pdf"
 
@@ -60,7 +58,7 @@ type Init =
 /** Résultat d'un chargement, attaché à la demande qui l'a produit (B11). */
 type Charge =
   | { cle: string; status: "error"; message: string }
-  | { cle: string; status: "ready"; rapport: RapportClasse; codes: Map<string, string> | null }
+  | { cle: string; status: "ready"; rapport: RapportClasse }
 
 export function CPMSLRapportsSection({ academicYearId }: Readonly<CPMSLRapportsSectionProps>) {
   // ── Classes et étapes ───────────────────────────────────────────────────
@@ -76,7 +74,7 @@ export function CPMSLRapportsSection({ academicYearId }: Readonly<CPMSLRapportsS
         if (!annule) setInitCharge({ cle: initCle, status: "ready", steps, sessions })
       })
       .catch((e: unknown) => {
-        if (!annule) setInitCharge({ cle: initCle, status: "error", message: messageDErreur(e, "lors du chargement des classes et des étapes") })
+        if (!annule) setInitCharge({ cle: initCle, status: "error", message: messageDErreur(e, ECHEC_CHARGEMENT.selection) })
       })
     return () => {
       annule = true
@@ -98,22 +96,18 @@ export function CPMSLRapportsSection({ academicYearId }: Readonly<CPMSLRapportsS
     if (!cle) return
     const controleur = new AbortController()
     const [session, step] = cle.split("|")
-    // Codes de matière : affichage seulement, un échec n'est pas bloquant.
-    const codes = fetchClassSubjects(session)
-      .then((cs) => new Map(cs.map((c) => [c.id, c.subject.code])))
-      .catch(() => null)
-    Promise.all([fetchRapportClasse(session, step, { signal: controleur.signal }), codes])
-      .then(([rapport, c]) => {
-        if (!controleur.signal.aborted) setCharge({ cle, status: "ready", rapport, codes: c })
+    fetchRapportClasse(session, step, { signal: controleur.signal })
+      .then((rapport) => {
+        if (!controleur.signal.aborted) setCharge({ cle, status: "ready", rapport })
       })
       .catch((e: unknown) => {
-        if (!controleur.signal.aborted) setCharge({ cle, status: "error", message: messageDErreur(e, "lors du chargement du rapport") })
+        if (!controleur.signal.aborted) setCharge({ cle, status: "error", message: messageDErreur(e, ECHEC_CHARGEMENT.rapport) })
       })
     return () => controleur.abort()
   }, [cle])
 
   const vue = useMemo(
-    () => (courant?.status === "ready" ? construireVue(courant.rapport, courant.codes) : null),
+    () => (courant?.status === "ready" ? construireVue(courant.rapport) : null),
     [courant],
   )
 

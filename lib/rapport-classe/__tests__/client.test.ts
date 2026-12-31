@@ -7,7 +7,7 @@ import sansFiliere from './fixtures/salle-sans-filiere.json'
 import deuxFilieres from './fixtures/salle-deux-filieres.json'
 import { ApiError } from '@/lib/client-fetch'
 import { fetchRapportClasse, MESSAGE_RAPPORT_INVALIDE, RapportClasseInvalideError } from '@/lib/api/rapports-classe'
-import { messageDErreur } from '../present'
+import { ECHEC_CHARGEMENT, messageDErreur } from '../present'
 
 // Réponse abîmée à la main : forme libre, volontairement hors contrat.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -80,7 +80,7 @@ describe('fetchRapportClasse', () => {
     const err = await fetchRapportClasse(SALLE, ETAPE).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).status).toBe(403)
-    expect(messageDErreur(err, 'lors du chargement du rapport')).toMatch(/\S/)
+    expect(messageDErreur(err, ECHEC_CHARGEMENT.rapport)).toMatch(/\S/)
   })
 
   it('404 : ApiError avec le code du serveur', async () => {
@@ -89,7 +89,19 @@ describe('fetchRapportClasse', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).status).toBe(404)
     expect(((err as ApiError).body as { code: string }).code).toBe('SALLE_INTROUVABLE')
-    expect(messageDErreur(err, 'lors du chargement du rapport')).toMatch(/\S/)
+    expect(messageDErreur(err, ECHEC_CHARGEMENT.rapport)).toMatch(/\S/)
+  })
+
+  it('C5 : 500, phrase d’échec puis message du serveur, sans contexte collé à « Réessayez dans un instant »', async () => {
+    repondre(500, { message: 'Erreur interne' })
+    const err = await fetchRapportClasse(SALLE, ETAPE).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(messageDErreur(err, ECHEC_CHARGEMENT.rapport)).toBe(
+      'Le rapport n’a pas pu être chargé. Le serveur a rencontré une erreur. Réessayez dans un instant.',
+    )
+    expect(messageDErreur(err, ECHEC_CHARGEMENT.selection)).toBe(
+      'Les classes et les étapes n’ont pas pu être chargées. Le serveur a rencontré une erreur. Réessayez dans un instant.',
+    )
   })
 
   it('message de la réponse non conforme rendu tel quel', () => {

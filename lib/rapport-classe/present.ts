@@ -26,6 +26,7 @@ import {
   type RepartitionRapport,
   type StatistiquesRapport,
 } from '@/lib/api/rapports-classe'
+import { titresDeColonnes } from './nom-court'
 
 /** Valeur absente : jamais 0 (B7). */
 export const TIRET = '—'
@@ -171,7 +172,7 @@ export interface ColonneVue {
   baremeServeur: string | null
   baremeHeterogene: boolean
   rubrique: Rubrique
-  /** Code de la matière, ou son nom si le code est introuvable (B3). */
+  /** Titre de la colonne : nom court de la matière (T1, nom-court.ts), « — » si le nom est vide. */
   libelle: string
   /** Nom complet de la matière (info-bulle à l'écran). */
   nom: string
@@ -183,31 +184,23 @@ export interface ColonneVue {
 
 /**
  * Colonnes d'un groupe, regroupées R1, R2, R3, dans l'ordre du serveur à
- * l'intérieur de chaque rubrique (tri stable). `codes` : classSubjectId →
- * code de la matière, lu à part pour l'affichage seulement ; absent ou
- * incomplet, le nom est affiché.
+ * l'intérieur de chaque rubrique (tri stable). Titre : nom court tiré de
+ * `nom` ; deux noms courts identiques dans un même tableau donnent le nom
+ * complet pour les deux (T1, T5).
  */
-export function colonnesDuGroupe(
-  matieres: ReadonlyArray<MatiereRapport>,
-  codes: ReadonlyMap<string, string> | null,
-): ColonneVue[] {
-  return RUBRIQUES.flatMap((r) =>
-    matieres
-      .filter((m) => m.rubrique === r)
-      .map((m) => {
-        const code = codes?.get(m.classSubjectId)?.trim()
-        return {
-          classSubjectId: m.classSubjectId,
-          baremeServeur: m.bareme,
-          baremeHeterogene: m.baremeHeterogene,
-          rubrique: r,
-          libelle: code || m.nom,
-          nom: m.nom,
-          bareme: m.baremeHeterogene ? '/10' : m.bareme === null ? '' : `/${formatNote(m.bareme)}`,
-          moyenne: m.baremeHeterogene ? formatMoyenne(m.moyenneClasse) : formatMoyenne(m.moyenneAuBareme),
-        }
-      }),
-  )
+export function colonnesDuGroupe(matieres: ReadonlyArray<MatiereRapport>): ColonneVue[] {
+  const ordre = RUBRIQUES.flatMap((r) => matieres.filter((m) => m.rubrique === r))
+  const titres = titresDeColonnes(ordre.map((m) => m.nom))
+  return ordre.map((m, i) => ({
+    classSubjectId: m.classSubjectId,
+    baremeServeur: m.bareme,
+    baremeHeterogene: m.baremeHeterogene,
+    rubrique: m.rubrique,
+    libelle: titres[i] || TIRET,
+    nom: m.nom,
+    bareme: m.baremeHeterogene ? '/10' : m.bareme === null ? '' : `/${formatNote(m.bareme)}`,
+    moyenne: m.baremeHeterogene ? formatMoyenne(m.moyenneClasse) : formatMoyenne(m.moyenneAuBareme),
+  }))
 }
 
 /** Nombre de colonnes par rubrique, rubriques vides omises (ligne de titres du tableau). */
@@ -350,11 +343,11 @@ export function nomDeFichierRapport(classe: string, etape: string, date: string)
   return `rapport_${propre(classe) || 'classe'}_${propre(etape) || 'etape'}_${propre(date) || 'date'}.pdf`
 }
 
-export function construireVue(rapport: RapportClasse, codes: ReadonlyMap<string, string> | null): RapportVue {
+export function construireVue(rapport: RapportClasse): RapportVue {
   const titres = titresDesGroupes(rapport.groupes)
   const plusieurs = rapport.groupes.length > 1
   const groupes = rapport.groupes.map((g, i): GroupeVue => {
-    const colonnes = colonnesDuGroupe(g.matieres, codes)
+    const colonnes = colonnesDuGroupe(g.matieres)
     return {
       cle: g.cle,
       titre: titres[i],
@@ -384,9 +377,22 @@ export function construireVue(rapport: RapportClasse, codes: ReadonlyMap<string,
 
 // ── Erreurs ─────────────────────────────────────────────────────────────────
 
-/** Message d'un échec de chargement (B10). Le refus « contrat » est rendu tel quel. */
-export function messageDErreur(err: unknown, contexte: string): string {
+/**
+ * Message d'un échec de chargement (B10). Le refus « contrat » et un 404 sont
+ * rendus tels quels. Sinon : `echec`, phrase complète qui dit ce qui n'a pas
+ * pu être chargé, puis le message de toMessage SANS contexte. Le contexte de
+ * toMessage s'ajoute à la fin de sa dernière phrase et donnait « … Réessayez
+ * dans un instant lors du chargement du rapport. » (C5) ; lib/errors.ts n'est
+ * pas modifié.
+ */
+export function messageDErreur(err: unknown, echec: string): string {
   if (err instanceof RapportClasseInvalideError) return err.message
   if (err instanceof ApiError && err.status === 404) return toMessage(err)
-  return toMessage(err, contexte)
+  return `${echec.trim()} ${toMessage(err)}`
 }
+
+/** Phrases d'échec de l'écran du rapport (C5). */
+export const ECHEC_CHARGEMENT = {
+  selection: 'Les classes et les étapes n’ont pas pu être chargées.',
+  rapport: 'Le rapport n’a pas pu être chargé.',
+} as const

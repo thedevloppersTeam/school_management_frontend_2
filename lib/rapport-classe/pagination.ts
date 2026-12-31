@@ -184,50 +184,135 @@ export function decouper(m: MesuresRapport): Page[] {
 }
 
 // ── Largeurs ────────────────────────────────────────────────────────────────
+//
+// Largeurs tirées de mesures d'Inter (police de l'application) dans Chromium,
+// avec les styles de la feuille (rapport-classe-feuille.tsx) ; elles valent
+// pour ces styles seulement (correction de mise en page du lot B, C1 à C4,
+// et titres de colonnes, T4) :
+//  - titres en capitales grasses, 11 px (normal) ou 10 px (réduit), 2 px
+//    d'espace intérieur de chaque côté : « MOY./10 » 48,8 px, « LETTRE »
+//    44,2 px ;
+//  - titres de matière (nom court, casse normale, gras) : le mot le plus large
+//    des noms de 8e AF et de NS4, « Philosophie », 62,9 px (11 px) ou 57,2 px
+//    (10 px), soit 61,2 px avec les espaces en réduit : 58 px ne suffisent pas
+//    (T4) ; « Littérature » 56,0 ou 50,9 px ;
+//  - notes en chiffres tabulaires, 12 px (normal) ou 11 px (réduit) :
+//    « 89.75* » 42,2 ou 38,7 px, « 15.75/20* » 62,1 ou 56,9 px (en réduit,
+//    la case passe à la ligne après « / ») ;
+//  - pastille de mention, 10 px : « Dispensé de l'étape » 94,6 px sur une
+//    ligne (normal), « Dispensé de » 59,7 px sur deux lignes (réduit).
 
-/** Colonnes fixes : rang, nom, prénom, moyenne, lettre, mention (px). */
+/**
+ * Réserve de largeur (px) : les bordures fusionnées élargissent le tableau de
+ * quelques dixièmes de pixel au-delà de la somme des colonnes (mesuré : 0,3 px
+ * à 20 colonnes).
+ */
+export const RESERVE_LARGEUR_PX = 2
+
+/** Largeur que les colonnes peuvent occuper. */
+export const LARGEUR_TABLEAU_PX = LARGEUR_UTILE_PX - RESERVE_LARGEUR_PX
+
+/** Colonnes fixes hors noms : rang, moyenne, lettre, mention (px). */
 export const COLONNES_FIXES = {
-  normal: { rang: 34, nom: 130, prenom: 110, moyenne: 62, lettre: 44, mention: 96 },
-  compact: { rang: 28, nom: 112, prenom: 92, moyenne: 54, lettre: 36, mention: 88 },
+  normal: { rang: 34, moyenne: 58, lettre: 54, mention: 120 },
+  compact: { rang: 26, moyenne: 50, lettre: 32, mention: 74 },
 } as const
 
-/** Largeur plancher d'une colonne de matière : « 15.75/20* » ou un code tiennent sans coupure. */
-export const MATIERE_MIN_PX = { normal: 58, compact: 44 } as const
+/**
+ * Nom et prénom : plancher (normal : largeurs d'avant la correction, jamais
+ * moins) et plafond (C2). Entre les deux, le reste de la page.
+ */
+export const NOMS_PX = {
+  min: { normal: { nom: 130, prenom: 110 }, compact: { nom: 80, prenom: 66 } },
+  max: { nom: 210, prenom: 180 },
+} as const
 
-/** Largeur plafond d'une colonne de matière : peu de matières, tableau plus étroit que la page. */
-export const MATIERE_MAX_PX = 96
+/**
+ * Colonne de matière : largeur utile à son contenu (C2), un mot de titre de
+ * 11 lettres (« Philosophie ») sur une ligne ; en réduit, elle descend
+ * jusqu'au plancher si la page l'exige (20 colonnes, C3).
+ */
+export const MATIERE_PX = { normal: 68, compact: 58, plancher: 47 } as const
 
-/** Espaces intérieurs des cellules (px). Seule variable réduite d'abord (C3). */
-export const ESPACES_PX = { normal: 10, compact: 4 } as const
+/**
+ * T4 : jusqu'à MATIERES_TITRES colonnes, aucun mot de titre coupé. En réduit,
+ * la matière est élargie au-delà de 58 px, jusqu'à MATIERE_PX.normal (68 px),
+ * en prenant sur Nom et Prénom, jamais sous leur plancher normal (130 et 110 px).
+ */
+export const MATIERES_TITRES = 12
+
+/** Espace intérieur (gauche et droite) des cellules de texte : rang, noms, moyenne, lettre, mention (px). */
+export const ESPACES_PX = { normal: 6, compact: 2 } as const
+
+/** Espace intérieur des titres de colonnes et des cases de notes (px), dans les deux modes (C1). */
+export const ESPACE_SERRE_PX = 2
 
 export type ModeLargeur = 'normal' | 'compact'
 
+export interface ColonnesFixes {
+  rang: number
+  nom: number
+  prenom: number
+  moyenne: number
+  lettre: number
+  mention: number
+}
+
 export type Largeurs =
-  | { ok: true; mode: ModeLargeur; fixes: (typeof COLONNES_FIXES)[ModeLargeur]; matiere: number; espace: number }
+  | { ok: true; mode: ModeLargeur; fixes: ColonnesFixes; matiere: number; espace: number }
   | { ok: false; matieres: number; maximum: number }
 
 function somme(o: Record<string, number>): number {
   return Object.values(o).reduce((s, v) => s + v, 0)
 }
 
+const nomsMin = (mode: ModeLargeur) => NOMS_PX.min[mode].nom + NOMS_PX.min[mode].prenom
+
+/** Place laissée aux colonnes de matière, noms au plancher du mode `noms`. */
+function placeMatieres(mode: ModeLargeur, largeur: number, noms: ModeLargeur = mode): number {
+  return largeur - somme(COLONNES_FIXES[mode]) - nomsMin(noms)
+}
+
 /** Nombre de colonnes de matière que tient une page, par mode. */
-export function maximumMatieres(mode: ModeLargeur, largeur = LARGEUR_UTILE_PX): number {
-  return Math.floor((largeur - somme(COLONNES_FIXES[mode])) / MATIERE_MIN_PX[mode])
+export function maximumMatieres(mode: ModeLargeur, largeur = LARGEUR_TABLEAU_PX): number {
+  return Math.floor(placeMatieres(mode, largeur) / (mode === 'normal' ? MATIERE_PX.normal : MATIERE_PX.plancher))
+}
+
+/** Largeur d'une colonne de matière, ou null si le mode ne tient pas `matieres` colonnes. */
+function largeurMatiere(mode: ModeLargeur, matieres: number, largeur: number): number | null {
+  if (matieres === 0) return 0
+  if (mode === 'normal') return matieres * MATIERE_PX.normal <= placeMatieres(mode, largeur) ? MATIERE_PX.normal : null
+  const w = Math.min(MATIERE_PX.compact, Math.floor(placeMatieres(mode, largeur) / matieres))
+  if (w < MATIERE_PX.plancher) return null
+  if (matieres > MATIERES_TITRES) return w
+  // T4 : élargie, noms au plancher normal.
+  return Math.max(w, Math.min(MATIERE_PX.normal, Math.floor(placeMatieres(mode, largeur, 'normal') / matieres)))
 }
 
 /**
- * Largeurs des colonnes pour `matieres` colonnes de matière : espaces normaux
- * si tout tient, sinon espaces réduits, sinon refus (`ok: false`) : l'écran
- * bloque le PDF plutôt que de couper à droite.
+ * Reste de la page partagé entre nom et prénom, au prorata des plafonds
+ * (210 : 180), chacun entre son plancher et son plafond. Au-delà des
+ * plafonds, le tableau est plus étroit que la page.
  */
-export function largeurs(matieres: number, largeur = LARGEUR_UTILE_PX): Largeurs {
+function noms(mode: ModeLargeur, reste: number): { nom: number; prenom: number } {
+  const { min, max } = NOMS_PX
+  const nom = Math.min(max.nom, Math.max(min[mode].nom, Math.floor((reste * max.nom) / (max.nom + max.prenom))))
+  return { nom, prenom: Math.min(max.prenom, reste - nom) }
+}
+
+/**
+ * Largeurs des colonnes pour `matieres` colonnes de matière : mode normal si
+ * tout tient avec les noms au plancher, sinon mode réduit, sinon refus
+ * (`ok: false`) : l'écran bloque le PDF plutôt que de couper à droite.
+ */
+export function largeurs(matieres: number, largeur = LARGEUR_TABLEAU_PX): Largeurs {
   for (const mode of ['normal', 'compact'] as const) {
-    if (matieres <= maximumMatieres(mode, largeur)) {
-      const fixes = COLONNES_FIXES[mode]
-      const reste = largeur - somme(fixes)
-      const matiere = matieres > 0 ? Math.min(MATIERE_MAX_PX, Math.floor(reste / matieres)) : 0
-      return { ok: true, mode, fixes, matiere, espace: ESPACES_PX[mode] }
-    }
+    const matiere = largeurMatiere(mode, matieres, largeur)
+    if (matiere === null) continue
+    const f = COLONNES_FIXES[mode]
+    const reste = largeur - somme(f) - matieres * matiere
+    const plancherNoms = mode === 'compact' && matieres <= MATIERES_TITRES ? 'normal' : mode
+    return { ok: true, mode, fixes: { ...f, ...noms(plancherNoms, reste) }, matiere, espace: ESPACES_PX[mode] }
   }
   return { ok: false, matieres, maximum: maximumMatieres('compact', largeur) }
 }

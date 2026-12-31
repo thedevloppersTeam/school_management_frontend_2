@@ -17,6 +17,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react"
 import { legende, MENTION_PROVISOIRE, type GroupeVue, type RapportVue, type SyntheseVue, type TonMention } from "@/lib/rapport-classe/present"
 import {
+  ESPACE_SERRE_PX,
   LARGEUR_UTILE_PX,
   MARGE_PX,
   PAGE_PX,
@@ -42,7 +43,10 @@ const thBase: CSSProperties = {
   color: "#2C4A6E",
   borderBottom: "2px solid #D1D5DB",
   textAlign: "center",
-  overflowWrap: "anywhere",
+  // C1, T4 : passage à la ligne entre les mots ; un mot n'est coupé qu'en
+  // dernier recours, s'il est plus large que sa colonne (largeurs :
+  // pagination.ts ; jamais pour un nom court avec 12 colonnes ou moins).
+  overflowWrap: "break-word",
 }
 
 const tdBase: CSSProperties = {
@@ -71,12 +75,30 @@ const ENCRE_MOYENNE: Record<TonMention, string> = {
   neutre: "#5A7085",
 }
 
+/**
+ * Styles de cellule du mode de largeur : titres et cases de notes serrés
+ * (ESPACE_SERRE_PX), autres cellules à `espace` ; en mode réduit, titres en
+ * 10 px et cases en 11 px (jamais sous 10 px, C3).
+ */
 function espaces(l: LargeursOk) {
-  const h = `${l.espace}px`
+  const reduit = l.mode === "compact"
+  const td: CSSProperties = { ...tdBase, padding: `7px ${l.espace}px`, ...(reduit ? { fontSize: "var(--text-2xs)" } : {}) }
   return {
-    th: { ...thBase, padding: `8px ${h}` },
-    td: { ...tdBase, padding: `7px ${h}` },
+    th: { ...thBase, padding: `8px ${ESPACE_SERRE_PX}px`, ...(reduit ? { fontSize: "var(--text-3xs)", letterSpacing: "0.02em" } : {}) },
+    td,
+    note: { ...td, padding: `7px ${ESPACE_SERRE_PX}px` },
+    reduit,
   }
+}
+
+/**
+ * Case de note : une note n'est jamais coupée (C3). En mode réduit, une note
+ * suivie de son barème (« 15.75/20* ») peut passer à la ligne après « / ».
+ */
+function Note({ texte, reduit }: { texte: string; reduit: boolean }) {
+  if (!reduit || !texte.includes("/")) return <>{texte}</>
+  const [note, ...reste] = texte.split("/")
+  return <>{note}/<wbr />{reste.join("/")}</>
 }
 
 // ── En-tête de page ─────────────────────────────────────────────────────────
@@ -186,7 +208,12 @@ function largeurTableau(groupe: GroupeVue, l: LargeursOk): number {
 }
 
 function EnteteTableau({ groupe, largeurs }: { groupe: GroupeVue; largeurs: LargeursOk }) {
-  const { th } = espaces(largeurs)
+  const { th, reduit } = espaces(largeurs)
+  const uneLigne: CSSProperties = { ...th, whiteSpace: "nowrap" }
+  // T4 : nom court en casse normale, 11 px (normal) ou 10 px (réduit), retour
+  // à la ligne entre les mots ; largeur de colonne suffisante pour qu'aucun mot
+  // ne soit coupé jusqu'à 12 colonnes (pagination.ts, MATIERE_PX).
+  const titreMatiere: CSSProperties = { ...th, textTransform: "none", letterSpacing: "normal" }
   return (
     <thead>
       <tr style={{ backgroundColor: "#2C4A6E" }}>
@@ -195,7 +222,8 @@ function EnteteTableau({ groupe, largeurs }: { groupe: GroupeVue; largeurs: Larg
         </th>
         {groupe.rubriques.map(({ rubrique, nombre }) => (
           <th key={rubrique} colSpan={nombre} style={{ ...th, color: "#FFFFFF", backgroundColor: FOND_RUBRIQUE[rubrique], border: "none" }}>
-            {rubrique} · {nombre} matière{nombre > 1 ? "s" : ""}
+            {/* Une seule colonne réduite : « matière » n'y tient pas (C1). */}
+            {rubrique} · {nombre} {reduit && nombre === 1 ? "mat." : `matière${nombre > 1 ? "s" : ""}`}
           </th>
         ))}
         <th colSpan={3} style={{ ...th, color: "#FFFFFF", backgroundColor: "#1E3A50", border: "none" }}>
@@ -203,26 +231,42 @@ function EnteteTableau({ groupe, largeurs }: { groupe: GroupeVue; largeurs: Larg
         </th>
       </tr>
       <tr style={{ backgroundColor: "#F1F5F9" }}>
-        <th style={th}>Rg</th>
+        <th style={uneLigne}>Rg</th>
         <th style={{ ...th, textAlign: "left" }}>Nom</th>
         <th style={{ ...th, textAlign: "left" }}>Prénom</th>
         {groupe.colonnes.map((c) => (
-          <th key={c.classSubjectId} style={th} title={c.nom}>
+          <th key={c.classSubjectId} style={titreMatiere} title={c.nom}>
             {c.libelle}
             <br />
             <span style={{ fontSize: "var(--text-3xs)", fontWeight: 400, color: "#78756F" }}>{c.bareme}</span>
           </th>
         ))}
-        <th style={th}>Moy./10</th>
-        <th style={th}>Lettre</th>
-        <th style={th}>Mention</th>
+        <th style={uneLigne}>Moy./10</th>
+        <th style={uneLigne}>{reduit ? "Let." : "Lettre"}</th>
+        <th style={uneLigne}>Mention</th>
       </tr>
     </thead>
   )
 }
 
+/**
+ * Pastille de mention : un seul bloc (C4). Normal : une ligne. Réduit : deux
+ * lignes au plus, centrées, dans la même pastille.
+ */
+function pastille(reduit: boolean): CSSProperties {
+  return {
+    display: "inline-block",
+    borderRadius: "4px",
+    fontSize: "var(--text-3xs)",
+    fontWeight: 600,
+    lineHeight: 1.25,
+    textAlign: "center",
+    ...(reduit ? { padding: "2px 4px", whiteSpace: "normal", maxWidth: "100%" } : { padding: "2px 6px", whiteSpace: "nowrap" }),
+  }
+}
+
 function Lignes({ groupe, largeurs, debut, fin }: { groupe: GroupeVue; largeurs: LargeursOk; debut: number; fin: number }) {
-  const { td } = espaces(largeurs)
+  const { td, note, reduit } = espaces(largeurs)
   return (
     <>
       {groupe.lignes.slice(debut, fin).map((l, i) => (
@@ -231,12 +275,14 @@ function Lignes({ groupe, largeurs, debut, fin }: { groupe: GroupeVue; largeurs:
           <td style={{ ...td, textAlign: "left", fontWeight: 600, overflowWrap: "anywhere" }}>{l.nom}</td>
           <td style={{ ...td, textAlign: "left", overflowWrap: "anywhere" }}>{l.prenom}</td>
           {l.cases.map((c, j) => (
-            <td key={groupe.colonnes[j].classSubjectId} style={{ ...td, whiteSpace: "nowrap" }}>{c}</td>
+            <td key={groupe.colonnes[j].classSubjectId} style={{ ...note, whiteSpace: reduit ? "normal" : "nowrap" }}>
+              <Note texte={c} reduit={reduit} />
+            </td>
           ))}
           <td style={{ ...td, fontWeight: 700, color: ENCRE_MOYENNE[l.ton] }}>{l.moyenne}</td>
           <td style={{ ...td, fontWeight: 600 }}>{l.lettre}</td>
           <td style={td}>
-            <span style={{ ...PASTILLES[l.ton], padding: "2px 6px", borderRadius: "4px", fontSize: "var(--text-3xs)", fontWeight: 600 }}>
+            <span style={{ ...PASTILLES[l.ton], ...pastille(reduit) }}>
               {l.mention}
             </span>
           </td>
@@ -247,12 +293,12 @@ function Lignes({ groupe, largeurs, debut, fin }: { groupe: GroupeVue; largeurs:
 }
 
 function LigneMoyenne({ groupe, largeurs }: { groupe: GroupeVue; largeurs: LargeursOk }) {
-  const { td } = espaces(largeurs)
+  const { td, note } = espaces(largeurs)
   return (
     <tr data-mesure-moyenne="" style={{ backgroundColor: "#E8EDF2", borderTop: "2px solid #2C4A6E" }}>
       <td colSpan={3} style={{ ...td, textAlign: "left", fontWeight: 700, color: "#2C4A6E" }}>Moy. classe</td>
       {groupe.colonnes.map((c) => (
-        <td key={c.classSubjectId} style={{ ...td, fontWeight: 600, color: "#2C4A6E", whiteSpace: "nowrap" }}>{c.moyenne}</td>
+        <td key={c.classSubjectId} style={{ ...note, fontWeight: 600, color: "#2C4A6E", whiteSpace: "nowrap" }}>{c.moyenne}</td>
       ))}
       <td style={{ ...td, fontWeight: 700, color: "#2C4A6E" }}>{groupe.moyenne}</td>
       <td style={td} />

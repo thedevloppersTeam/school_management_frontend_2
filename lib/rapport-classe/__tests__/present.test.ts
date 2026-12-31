@@ -98,7 +98,7 @@ describe('mentions (B5)', () => {
   })
   it('la couleur suit la mention, pas la moyenne', () => {
     const g = A.groupes[0]
-    const cols = colonnesDuGroupe(g.matieres, null)
+    const cols = colonnesDuGroupe(g.matieres)
     // Même moyenne 8, mention différente : le ton suit la mention.
     for (const mention of ['REUSSI', 'ECHEC', 'INCOMPLET', 'NON_EVALUE', 'DISPENSE_ETAPE'] as const) {
       const e = { ...clone(g.eleves[0]), mention }
@@ -109,31 +109,27 @@ describe('mentions (B5)', () => {
     expect(ligneDeleve(echecHaut, cols).ton).toBe('erreur')
   })
   it('incomplet : moyenne affichée, rang —', () => {
-    const l = ligneDeleve(A.groupes[0].eleves[2], colonnesDuGroupe(A.groupes[0].matieres, null))
+    const l = ligneDeleve(A.groupes[0].eleves[2], colonnesDuGroupe(A.groupes[0].matieres))
     expect(l).toMatchObject({ rang: '—', moyenne: '3.50', lettre: 'E', mention: 'Incomplet', cases: ['8', '2*', '4'] })
   })
   it('lettre null → —', () => {
     const e = { ...clone(A.groupes[0].eleves[0]), lettre: null, mention: 'DISPENSE_ETAPE' as const, rang: null }
-    expect(ligneDeleve(e, colonnesDuGroupe(A.groupes[0].matieres, null)).lettre).toBe('—')
+    expect(ligneDeleve(e, colonnesDuGroupe(A.groupes[0].matieres)).lettre).toBe('—')
   })
 })
 
-describe('colonnes (B3)', () => {
-  const codes = new Map([
-    ['fb0c0004-0000-4000-8000-000000000301', 'M1'],
-    ['fb0c0004-0000-4000-8000-000000000302', 'M2'],
-  ])
-  it('code de la matière, nom si le code est absent', () => {
-    const cols = colonnesDuGroupe(A.groupes[0].matieres, codes)
-    expect(cols.map((c) => c.libelle)).toEqual(['M1', 'M2', 'VT-RC4 Matiere 3'])
-    expect(colonnesDuGroupe(A.groupes[0].matieres, null).map((c) => c.libelle)).toEqual([
+describe('colonnes (T1)', () => {
+  it('titre : nom court tiré de nom, nom complet gardé pour l’info-bulle (T6)', () => {
+    const cols = colonnesDuGroupe(A.groupes[0].matieres)
+    expect(cols.map((c) => c.nom)).toEqual(A.groupes[0].matieres.map((m) => m.nom))
+    expect(colonnesDuGroupe(A.groupes[0].matieres).map((c) => c.libelle)).toEqual([
       'VT-RC4 Matiere 1',
       'VT-RC4 Matiere 2',
       'VT-RC4 Matiere 3',
     ])
   })
   it('barème et moyenne de colonne au barème retenu', () => {
-    const cols = colonnesDuGroupe(A.groupes[0].matieres, null)
+    const cols = colonnesDuGroupe(A.groupes[0].matieres)
     expect(cols.map((c) => [c.bareme, c.moyenne])).toEqual([
       ['/20', '12.00'],
       ['/10', '5.33'],
@@ -142,7 +138,7 @@ describe('colonnes (B3)', () => {
   })
   it('barème hétérogène : « /10 » et la moyenne sur 10', () => {
     const m = { ...clone(A.groupes[0].matieres[0]), baremeHeterogene: true, bareme: '20', moyenneClasse: '6.5', moyenneAuBareme: '9.9999999999999999999' }
-    const [col] = colonnesDuGroupe([m], null)
+    const [col] = colonnesDuGroupe([m])
     expect(col.bareme).toBe('/10')
     expect(col.moyenne).toBe('6.50')
     expect(legende(true).some((t) => t.startsWith('/10'))).toBe(true)
@@ -156,7 +152,7 @@ describe('colonnes (B3)', () => {
       { ...m2, classSubjectId: 'x', rubrique: 'R2' as const },
       { ...m1, classSubjectId: 'a', rubrique: 'R1' as const },
     ]
-    expect(colonnesDuGroupe(desordre, null).map((c) => c.classSubjectId)).toEqual(['b', 'a', 'x', 'c'])
+    expect(colonnesDuGroupe(desordre).map((c) => c.classSubjectId)).toEqual(['b', 'a', 'x', 'c'])
   })
 })
 
@@ -181,7 +177,7 @@ describe('groupes (B2)', () => {
 
 describe('vue complète (exemples du § 5)', () => {
   it('salle sans filière', () => {
-    const v = construireVue(A, null)
+    const v = construireVue(A)
     expect(v.ecole).toBe(ECOLE_PAR_DEFAUT)
     expect(v.classe).toBe('VT-RC4 Niveau A')
     expect(v.date).toBe('30/12/2026')
@@ -215,7 +211,7 @@ describe('vue complète (exemples du § 5)', () => {
     expect(v.nomFichier).toBe('rapport_VT-RC4_Niveau_A_Etape_1_2026-12-30.pdf')
   })
   it('salle à deux filières : un tableau et une synthèse par groupe', () => {
-    const v = construireVue(B, null)
+    const v = construireVue(B)
     expect(v.groupes.map((g) => g.titre)).toEqual(['Filière VRC4A', 'Filière VRC4B', 'Sans filière'])
     expect(v.groupes.map((g) => g.synthese?.chiffres.find((c) => c.libelle === 'Moyenne')?.valeur)).toEqual([
       '4.89/10',
@@ -233,7 +229,7 @@ describe('vue complète (exemples du § 5)', () => {
     r.departsACompleter = [
       { enrollmentId: 'fb0c0004-0000-4000-8000-000000009999', nom: 'Eleve-99', prenom: 'Fictif', codeFiliere: null, dateDepart: '2026-11-03' },
     ]
-    const v = construireVue(r, null)
+    const v = construireVue(r)
     expect(v.provisoire).toBe(true)
     expect(v.ecole).toBe('École fictive')
     expect(v.departs[0].texte).toBe('Eleve-99 Fictif (parti le 03/11/2026) : Départ à compléter, non compté')
@@ -241,7 +237,7 @@ describe('vue complète (exemples du § 5)', () => {
   it('statistiques null → —', () => {
     const r = clone(A)
     Object.assign(r.salle.statistiques, { moyenne: null, mediane: null, minimum: null, maximum: null, tauxReussite: null })
-    const v = construireVue(r, null)
+    const v = construireVue(r)
     expect(v.salle.chiffres.slice(7).map((c) => c.valeur)).toEqual(['—', '—', '—', '—', '—'])
   })
 })
