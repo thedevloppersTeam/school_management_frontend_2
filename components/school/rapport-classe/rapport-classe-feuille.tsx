@@ -217,7 +217,8 @@ function EnteteTableau({ groupe, largeurs }: { groupe: GroupeVue; largeurs: Larg
   return (
     <thead>
       <tr style={{ backgroundColor: "#2C4A6E" }}>
-        <th colSpan={3} style={{ ...th, color: "#FFFFFF", backgroundColor: "#2C4A6E", textAlign: "left", border: "none" }}>
+        {/* R1 : 8 px à gauche, pour ne pas coller au bord ; largeurs inchangées. */}
+        <th colSpan={3} style={{ ...th, paddingLeft: "8px", color: "#FFFFFF", backgroundColor: "#2C4A6E", textAlign: "left", border: "none" }}>
           Élève
         </th>
         {groupe.rubriques.map(({ rubrique, nombre }) => (

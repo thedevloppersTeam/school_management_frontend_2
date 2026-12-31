@@ -19,11 +19,11 @@ const HUITIEME_AF: ReadonlyArray<[string, string]> = [
   ['Enseignement moral et civique', 'Ens. moral et civique'],
   ['Enseignements Artistiques', 'Ens. artistiques'],
   ['Langues étrangères ou culture', 'Langues étr. ou culture'],
-  ['Littérature/Création', 'Littérature / Création'],
+  ['Littérature/Création', 'Littérature / création'],
   ['Mathématiques', 'Maths'],
   ['Sciences de la vie et de la terre (SVT)', 'SVT'],
   ['Sciences Expérimentales', 'Sciences expér.'],
-  ['Sciences Sociales', 'Sciences Sociales'],
+  ['Sciences Sociales', 'Sciences sociales'],
   ['TIC', 'TIC'],
 ]
 
@@ -65,6 +65,8 @@ describe.each([
 describe('nomCourt, règles (T3)', () => {
   it('sans tenir compte de la casse ni des accents', () => {
     expect(nomCourt('MATHEMATIQUES')).toBe('Maths')
+    expect(nomCourt('Mathématique')).toBe('Maths')
+    expect(nomCourt('mathematique appliquée')).toBe('Maths appliquée')
     expect(nomCourt('histoire et geographie')).toBe('Hist. et géo.')
     expect(nomCourt('Langue Étrangère')).toBe('Langue étr.')
     expect(nomCourt('Informatique')).toBe('Info.')
@@ -75,16 +77,18 @@ describe('nomCourt, règles (T3)', () => {
     expect(nomCourt('Communication TIC')).toBe('Com. TIC')
   })
   it('« / » entouré d’espaces', () => {
-    expect(nomCourt('Littérature /Création')).toBe('Littérature / Création')
+    expect(nomCourt('Littérature /Création')).toBe('Littérature / création')
     expect(nomCourt('Histoire/Géographie')).toBe('Hist. / géo.')
   })
-  it('nom inconnu : gardé tel quel, espaces en trop retirés', () => {
+  it('nom inconnu : aucun mot abrégé, casse de phrase, sigles gardés, espaces en trop retirés (R2)', () => {
     expect(nomCourt('Kreyòl ayisyen')).toBe('Kreyòl ayisyen')
-    expect(nomCourt('  VT-RC4   Matiere 1 ')).toBe('VT-RC4 Matiere 1')
+    expect(nomCourt('Sciences Sociales')).toBe('Sciences sociales')
+    expect(nomCourt('éducation Physique EPS')).toBe('Éducation physique EPS')
+    expect(nomCourt('  VT-RC4   Matiere 1 ')).toBe('VT-RC4 matiere 1')
   })
   it('mot de plus de 12 lettres abrégé à 9 lettres suivies d’un point', () => {
     expect(nomCourt('Anticonstitutionnellement')).toBe('Anticonst.')
-    expect(nomCourt('Électromagnétisme appliqué')).toBe('Électroma. appliqué')
+    expect(nomCourt('Électromagnétisme Appliqué')).toBe('Électroma. appliqué')
     expect(nomCourt('Technologies')).toBe('Technologies')
   })
   it('nom vide : « »', () => {

@@ -6,10 +6,9 @@
  * Règles, dans cet ordre :
  * 1. nom entier connu : son nom court (« Sciences de la vie et de la terre
  *    (SVT) » → « SVT ») ;
- * 2. mots connus abrégés, sans tenir compte de la casse ni des accents ; si un
- *    mot l'est, le titre est remis en casse de phrase : première lettre en
+ * 2. mots connus abrégés, sans tenir compte de la casse ni des accents ;
+ *    puis casse de phrase pour tous les noms (R2) : première lettre en
  *    majuscule, les autres mots en minuscules, sigles gardés (SVT, TIC, EPS) ;
- *    sinon la casse du serveur est gardée (« Littérature / Création ») ;
  * 3. « / » entouré d'espaces, pour permettre le passage à la ligne ;
  * 4. un mot de plus de 12 lettres est abrégé à 9 lettres suivies d'un point.
  */
@@ -26,6 +25,7 @@ const NOMS_ENTIERS: Readonly<Record<string, string>> = {
 
 /** Mots abrégés (clé → abréviation). */
 const MOTS: Readonly<Record<string, string>> = {
+  mathematique: 'Maths',
   mathematiques: 'Maths',
   communication: 'Com.',
   enseignement: 'Ens.',
@@ -68,15 +68,8 @@ export function nomCourt(nom: string): string {
   const entier = NOMS_ENTIERS[cle(propre)]
   if (entier) return entier
 
-  let abrege = false
-  let texte = propre.replace(LETTRES, (mot) => {
-    const court = MOTS[cle(mot)]
-    if (!court) return mot
-    abrege = true
-    return court
-  })
-  if (abrege) texte = casseDePhrase(texte)
-  texte = texte.replace(/\s*\/\s*/g, ' / ').trim()
+  let texte = propre.replace(LETTRES, (mot) => MOTS[cle(mot)] ?? mot)
+  texte = casseDePhrase(texte).replace(/\s*\/\s*/g, ' / ').trim()
   return texte.replace(LETTRES, (mot) => {
     const signes = Array.from(mot)
     return signes.length > MOT_MAX ? `${signes.slice(0, MOT_ABREGE).join('')}.` : mot

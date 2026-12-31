@@ -123,9 +123,9 @@ describe('colonnes (T1)', () => {
     const cols = colonnesDuGroupe(A.groupes[0].matieres)
     expect(cols.map((c) => c.nom)).toEqual(A.groupes[0].matieres.map((m) => m.nom))
     expect(colonnesDuGroupe(A.groupes[0].matieres).map((c) => c.libelle)).toEqual([
-      'VT-RC4 Matiere 1',
-      'VT-RC4 Matiere 2',
-      'VT-RC4 Matiere 3',
+      'VT-RC4 matiere 1',
+      'VT-RC4 matiere 2',
+      'VT-RC4 matiere 3',
     ])
   })
   it('barème et moyenne de colonne au barème retenu', () => {
