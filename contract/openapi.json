@@ -1324,6 +1324,355 @@
         "x-permission": "menfp.rapport.geler"
       }
     },
+    "/api/promotion-photos": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.PhotosListe"
+                }
+              }
+            },
+            "description": "Photos, triées par date de début d'année décroissante."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Sans session (ADR-013 § 6)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Session sans la permission inscriptions.eleve.gerer (ADR-013 § 6)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Erreur interne (PHOTO_ERREUR_INTERNE), sans détail technique."
+          }
+        },
+        "summary": "Lister les photos (filtres facultatifs studentId, academicYearId), la plus récente d'abord (forme inchangée).",
+        "tags": [
+          "inscriptions"
+        ],
+        "x-permission": "inscriptions.eleve.gerer"
+      }
+    },
+    "/api/promotion-photos/eleves/{studentId}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "studentId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.PhotosEleveReponse"
+                }
+              }
+            },
+            "description": "Photos de l'élève."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Identifiant invalide (PHOTO_ENTREE_INVALIDE)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Sans session (ADR-013 § 6)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Session sans la permission inscriptions.eleve.gerer (ADR-013 § 6)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Élève ou année du document inconnus (PHOTO_ELEVE_INCONNU, PHOTO_ANNEE_INCONNUE)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Erreur interne (PHOTO_ERREUR_INTERNE), sans détail technique."
+          }
+        },
+        "summary": "Photos d'un élève par année, photo de profil, renouvellement ; photo d'un document avec ?academicYearId= (RequetePhotosEleve).",
+        "tags": [
+          "inscriptions"
+        ],
+        "x-permission": "inscriptions.eleve.gerer"
+      }
+    },
+    "/api/promotion-photos/renouvellements": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RenouvellementsReponse"
+                }
+              }
+            },
+            "description": "Liste, vide sans année courante."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Sans session (ADR-013 § 6)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Session sans la permission inscriptions.eleve.gerer (ADR-013 § 6)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Erreur interne (PHOTO_ERREUR_INTERNE), sans détail technique."
+          }
+        },
+        "summary": "Élèves actifs de l'année courante sans photo ou dont la photo est à renouveler (signalement, jamais bloquant).",
+        "tags": [
+          "inscriptions"
+        ],
+        "x-permission": "inscriptions.eleve.gerer"
+      }
+    },
+    "/api/promotion-photos/upload": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/inscriptions.PhotoEnvoiEntree"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.PhotoEnvoiReponse"
+                }
+              }
+            },
+            "description": "Photo ajoutée (AJOUT) ou corrigée (CORRECTION) ; photo de profil tenue à jour ; ligne de journal."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Envoi refusé, fichier reçu supprimé : PHOTO_FICHIER_ABSENT, PHOTO_ENTREE_INVALIDE, PHOTO_ANNEE_SANS_INSCRIPTION, IMAGE_TYPE_REFUSE, IMAGE_TROP_VOLUMINEUSE, IMAGE_PLUSIEURS_FICHIERS, IMAGE_CHAMP_INATTENDU, IMAGE_ENVOI_REFUSE."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Sans session (ADR-013 § 6)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.RefusAcces"
+                }
+              }
+            },
+            "description": "Session sans la permission inscriptions.eleve.gerer (ADR-013 § 6)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Élève ou année inconnus (PHOTO_ELEVE_INCONNU, PHOTO_ANNEE_INCONNUE)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inscriptions.Erreur"
+                }
+              }
+            },
+            "description": "Erreur interne (PHOTO_ERREUR_INTERNE), sans détail technique ; ancienne photo intacte."
+          }
+        },
+        "summary": "Ajouter ou corriger la photo d'un élève pour une année scolaire (route historique, champs inchangés).",
+        "tags": [
+          "inscriptions"
+        ],
+        "x-permission": "inscriptions.eleve.gerer"
+      }
+    },
+    "/api/rapports-classe": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "classSessionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stepId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bulletins.RapportClasseReponse"
+                }
+              }
+            },
+            "description": "Rapport de classe."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bulletins.Erreur"
+                }
+              }
+            },
+            "description": "Paramètre absent ou invalide (RAPPORT_CLASSE_ENTREE_INVALIDE), ou étape hors de l'année de la salle (ETAPE_HORS_ANNEE)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bulletins.RefusAcces"
+                }
+              }
+            },
+            "description": "Sans session (ADR-013 § 6)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bulletins.RefusAcces"
+                }
+              }
+            },
+            "description": "Session sans la permission bulletins.rapport-classe.lire (ADR-013 § 6)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bulletins.Erreur"
+                }
+              }
+            },
+            "description": "Salle inconnue (SALLE_INTROUVABLE)."
+          }
+        },
+        "summary": "Rapport statistique d'une salle à une étape (chantier 4, lot A) : mêmes chiffres que le bulletin, un tableau par filière, statistiques de la salle, statut CLOTUREE ou PROVISOIRE.",
+        "tags": [
+          "bulletins"
+        ],
+        "x-permission": "bulletins.rapport-classe.lire"
+      }
+    },
     "/api/students/update/{id}": {
       "post": {
         "parameters": [
@@ -1430,6 +1779,911 @@
   },
   "components": {
     "schemas": {
+      "bulletins.Erreur": {
+        "additionalProperties": false,
+        "description": "Refus typé (ADR-008 § 6) : RuleViolation 400, NotFound 404.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "bulletins.RapportClasseReponse": {
+        "additionalProperties": false,
+        "properties": {
+          "avertissements": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "departsACompleter": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "codeFiliere": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "dateDepart": {
+                  "anyOf": [
+                    {
+                      "description": "Jour AAAA-MM-JJ.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "enrollmentId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                  "type": "string"
+                },
+                "nom": {
+                  "type": "string"
+                },
+                "prenom": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "enrollmentId",
+                "nom",
+                "prenom",
+                "codeFiliere",
+                "dateDepart"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "entete": {
+            "additionalProperties": false,
+            "properties": {
+              "annee": {
+                "additionalProperties": false,
+                "properties": {
+                  "academicYearId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "libelle": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "academicYearId",
+                  "libelle"
+                ],
+                "type": "object"
+              },
+              "classe": {
+                "additionalProperties": false,
+                "properties": {
+                  "classTypeId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "classeExamen": {
+                    "type": "boolean"
+                  },
+                  "niveau": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classTypeId",
+                  "niveau",
+                  "classeExamen"
+                ],
+                "type": "object"
+              },
+              "dateDuJour": {
+                "description": "Jour AAAA-MM-JJ.",
+                "type": "string"
+              },
+              "ecole": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "etape": {
+                "additionalProperties": false,
+                "properties": {
+                  "dateFin": {
+                    "anyOf": [
+                      {
+                        "description": "Jour AAAA-MM-JJ.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "enCours": {
+                    "type": "boolean"
+                  },
+                  "examenBlanc": {
+                    "type": "boolean"
+                  },
+                  "nom": {
+                    "type": "string"
+                  },
+                  "numero": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "stepId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "stepId",
+                  "nom",
+                  "numero",
+                  "examenBlanc",
+                  "enCours",
+                  "dateFin"
+                ],
+                "type": "object"
+              },
+              "salle": {
+                "additionalProperties": false,
+                "properties": {
+                  "classSessionId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "lettre": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classSessionId",
+                  "lettre"
+                ],
+                "type": "object"
+              },
+              "statut": {
+                "enum": [
+                  "CLOTUREE",
+                  "PROVISOIRE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "ecole",
+              "annee",
+              "classe",
+              "salle",
+              "etape",
+              "statut",
+              "dateDuJour"
+            ],
+            "type": "object"
+          },
+          "groupes": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cle": {
+                  "description": "trackId, ou « none » (sans filière).",
+                  "type": "string"
+                },
+                "eleves": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cases": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "bareme": {
+                              "anyOf": [
+                                {
+                                  "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "classSubjectId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "etat": {
+                              "enum": [
+                                "NOTEE",
+                                "MANQUANTE",
+                                "DISPENSEE",
+                                "NON_CONCERNEE"
+                              ],
+                              "type": "string"
+                            },
+                            "note": {
+                              "anyOf": [
+                                {
+                                  "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "classSubjectId",
+                            "etat",
+                            "note",
+                            "bareme"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "codeFiliere": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "dateDepart": {
+                        "anyOf": [
+                          {
+                            "description": "Jour AAAA-MM-JJ.",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "enrollmentId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      "lettre": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "A+",
+                              "A",
+                              "B+",
+                              "B",
+                              "C+",
+                              "C",
+                              "D",
+                              "E"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "mention": {
+                        "description": "Priorité : DISPENSE_ETAPE > NON_EVALUE > INCOMPLET > REUSSI/ECHEC (moyenne imprimée ≥ 7,00).",
+                        "enum": [
+                          "REUSSI",
+                          "ECHEC",
+                          "INCOMPLET",
+                          "NON_EVALUE",
+                          "DISPENSE_ETAPE"
+                        ],
+                        "type": "string"
+                      },
+                      "moyenne": {
+                        "anyOf": [
+                          {
+                            "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "moyenneArrondie": {
+                        "anyOf": [
+                          {
+                            "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "nom": {
+                        "type": "string"
+                      },
+                      "prenom": {
+                        "type": "string"
+                      },
+                      "rang": {
+                        "anyOf": [
+                          {
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "statut": {
+                        "enum": [
+                          "ACTIVE",
+                          "TRANSFERRED",
+                          "DROPPED",
+                          "GRADUATED"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enrollmentId",
+                      "nom",
+                      "prenom",
+                      "codeFiliere",
+                      "statut",
+                      "dateDepart",
+                      "mention",
+                      "rang",
+                      "moyenne",
+                      "moyenneArrondie",
+                      "lettre",
+                      "cases"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "filiere": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "trackId": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "trackId",
+                        "code"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "matieres": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "bareme": {
+                        "anyOf": [
+                          {
+                            "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "baremeHeterogene": {
+                        "type": "boolean"
+                      },
+                      "classSubjectId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      "moyenneAuBareme": {
+                        "anyOf": [
+                          {
+                            "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "moyenneClasse": {
+                        "anyOf": [
+                          {
+                            "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "nom": {
+                        "type": "string"
+                      },
+                      "rubrique": {
+                        "enum": [
+                          "R1",
+                          "R2",
+                          "R3"
+                        ],
+                        "type": "string"
+                      },
+                      "subjectId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "classSubjectId",
+                      "subjectId",
+                      "nom",
+                      "rubrique",
+                      "moyenneClasse",
+                      "bareme",
+                      "moyenneAuBareme",
+                      "baremeHeterogene"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "repartition": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "A": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "A+": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "B": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "B+": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "C": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "C+": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "D": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "E": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "A+",
+                    "A",
+                    "B+",
+                    "B",
+                    "C+",
+                    "C",
+                    "D",
+                    "E"
+                  ],
+                  "type": "object"
+                },
+                "statistiques": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dispensesEtape": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "echecs": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "evalues": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "incomplets": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "inscrits": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maximum": {
+                      "anyOf": [
+                        {
+                          "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "mediane": {
+                      "anyOf": [
+                        {
+                          "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "minimum": {
+                      "anyOf": [
+                        {
+                          "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "moyenne": {
+                      "anyOf": [
+                        {
+                          "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "nonEvalues": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "reussis": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "tauxReussite": {
+                      "anyOf": [
+                        {
+                          "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "réussis / évalués, entre 0 et 1, non arrondi (division Decimal à 20 chiffres significatifs : 1/3 → 0.33333333333333333333) ; null si aucun évalué. Les effectifs réussis et évalués sont fournis à part."
+                    }
+                  },
+                  "required": [
+                    "inscrits",
+                    "evalues",
+                    "reussis",
+                    "echecs",
+                    "incomplets",
+                    "nonEvalues",
+                    "dispensesEtape",
+                    "tauxReussite",
+                    "moyenne",
+                    "mediane",
+                    "minimum",
+                    "maximum"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "cle",
+                "filiere",
+                "matieres",
+                "eleves",
+                "statistiques",
+                "repartition"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "salle": {
+            "additionalProperties": false,
+            "properties": {
+              "repartition": {
+                "additionalProperties": false,
+                "properties": {
+                  "A": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "A+": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "B": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "B+": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "C": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "C+": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "D": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "E": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "A+",
+                  "A",
+                  "B+",
+                  "B",
+                  "C+",
+                  "C",
+                  "D",
+                  "E"
+                ],
+                "type": "object"
+              },
+              "statistiques": {
+                "additionalProperties": false,
+                "properties": {
+                  "dispensesEtape": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "echecs": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "evalues": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "incomplets": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "inscrits": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maximum": {
+                    "anyOf": [
+                      {
+                        "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "mediane": {
+                    "anyOf": [
+                      {
+                        "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "minimum": {
+                    "anyOf": [
+                      {
+                        "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "moyenne": {
+                    "anyOf": [
+                      {
+                        "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "nonEvalues": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "reussis": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tauxReussite": {
+                    "anyOf": [
+                      {
+                        "description": "Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "réussis / évalués, entre 0 et 1, non arrondi (division Decimal à 20 chiffres significatifs : 1/3 → 0.33333333333333333333) ; null si aucun évalué. Les effectifs réussis et évalués sont fournis à part."
+                  }
+                },
+                "required": [
+                  "inscrits",
+                  "evalues",
+                  "reussis",
+                  "echecs",
+                  "incomplets",
+                  "nonEvalues",
+                  "dispensesEtape",
+                  "tauxReussite",
+                  "moyenne",
+                  "mediane",
+                  "minimum",
+                  "maximum"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "statistiques",
+              "repartition"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "entete",
+          "groupes",
+          "salle",
+          "departsACompleter",
+          "avertissements"
+        ],
+        "type": "object"
+      },
+      "bulletins.RapportClasseRequete": {
+        "additionalProperties": false,
+        "properties": {
+          "classSessionId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "stepId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "classSessionId",
+          "stepId"
+        ],
+        "type": "object"
+      },
+      "bulletins.RefusAcces": {
+        "additionalProperties": false,
+        "description": "Refus d'accès de l'autorisateur (401, 403).",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
       "identite.AdresseEcoleEntree": {
         "additionalProperties": false,
         "description": "Adresse électronique de l'école d'une personne, ou null pour la retirer.",
@@ -1985,6 +3239,20 @@
         ],
         "type": "object"
       },
+      "inscriptions.ParamsPhotosEleve": {
+        "additionalProperties": false,
+        "properties": {
+          "studentId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studentId"
+        ],
+        "type": "object"
+      },
       "inscriptions.ParamsProfilEleve": {
         "additionalProperties": false,
         "properties": {
@@ -1998,6 +3266,382 @@
           "id"
         ],
         "type": "object"
+      },
+      "inscriptions.PhotoEnvoiEntree": {
+        "additionalProperties": false,
+        "description": "Corps multipart/form-data.",
+        "properties": {
+          "academicYearId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "photo": {
+            "description": "Fichier JPG, PNG ou WEBP, 5 Mo au plus (contenu non contrôlé).",
+            "format": "binary",
+            "type": "string"
+          },
+          "studentId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "photo",
+          "studentId",
+          "academicYearId"
+        ],
+        "type": "object"
+      },
+      "inscriptions.PhotoEnvoiReponse": {
+        "additionalProperties": {},
+        "description": "Photo enregistrée ; une ligne STUDENT_PHOTO_ADDED ou STUDENT_PHOTO_CORRECTED au journal.",
+        "properties": {
+          "geste": {
+            "description": "AJOUT : l'année n'avait pas de photo ; CORRECTION : elle est remplacée.",
+            "enum": [
+              "AJOUT",
+              "CORRECTION"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "photo": {
+            "additionalProperties": {},
+            "properties": {
+              "academicYearId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                "type": "string"
+              },
+              "photoUrl": {
+                "type": "string"
+              },
+              "studentId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                "type": "string"
+              },
+              "uploadedAt": {
+                "description": "Horodatage ISO 8601.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "studentId",
+              "academicYearId",
+              "photoUrl",
+              "uploadedAt"
+            ],
+            "type": "object"
+          },
+          "photoDeProfil": {
+            "description": "Photo de profil après le geste : photo de l'année la plus récente.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "message",
+          "photo",
+          "geste",
+          "photoDeProfil"
+        ],
+        "type": "object"
+      },
+      "inscriptions.PhotosEleveReponse": {
+        "additionalProperties": {},
+        "description": "Années d'inscription de l'élève (et années ayant une photo), la plus récente d'abord ; aucun nom.",
+        "properties": {
+          "annees": {
+            "items": {
+              "additionalProperties": {},
+              "properties": {
+                "academicYearId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                  "type": "string"
+                },
+                "courante": {
+                  "type": "boolean"
+                },
+                "debut": {
+                  "description": "Date AAAA-MM-JJ.",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "type": "string"
+                },
+                "inscrit": {
+                  "description": "false : photo gardée d'une année sans inscription.",
+                  "type": "boolean"
+                },
+                "libelle": {
+                  "type": "string"
+                },
+                "photo": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": {},
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "photoUrl": {
+                          "type": "string"
+                        },
+                        "uploadedAt": {
+                          "description": "Horodatage ISO 8601.",
+                          "format": "date-time",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "photoUrl",
+                        "uploadedAt"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "academicYearId",
+                "libelle",
+                "debut",
+                "courante",
+                "inscrit",
+                "photo"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "photoDeProfil": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "properties": {
+                  "academicYearId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "photoUrl": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "academicYearId",
+                  "photoUrl"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photoDuDocument": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "properties": {
+                  "academicYearId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "photoUrl": {
+                    "type": "string"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "ANNEE",
+                      "AVANT",
+                      "APRES"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "academicYearId",
+                  "photoUrl",
+                  "provenance"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Présent seulement avec ?academicYearId= : photo de l'année, sinon la plus récente d'avant, sinon la plus proche d'après, sinon null (vignette)."
+          },
+          "renouvellement": {
+            "additionalProperties": {},
+            "properties": {
+              "anneeCourante": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "description": "Année scolaire ; comparée par sa date de début.",
+                    "properties": {
+                      "academicYearId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      "debut": {
+                        "description": "Date AAAA-MM-JJ.",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      "libelle": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "academicYearId",
+                      "libelle",
+                      "debut"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "derniereAnnee": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "description": "Année scolaire ; comparée par sa date de début.",
+                    "properties": {
+                      "academicYearId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      "debut": {
+                        "description": "Date AAAA-MM-JJ.",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      "libelle": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "academicYearId",
+                      "libelle",
+                      "debut"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "etat": {
+                "enum": [
+                  "A_JOUR",
+                  "A_RENOUVELER",
+                  "SANS_PHOTO",
+                  "SANS_ANNEE_COURANTE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "etat",
+              "derniereAnnee",
+              "anneeCourante"
+            ],
+            "type": "object"
+          },
+          "studentId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studentId",
+          "annees",
+          "photoDeProfil",
+          "renouvellement"
+        ],
+        "type": "object"
+      },
+      "inscriptions.PhotosListe": {
+        "description": "Photos filtrées par studentId et academicYearId (paramètres de requête facultatifs), triées par date de début d'année décroissante.",
+        "items": {
+          "additionalProperties": {},
+          "properties": {
+            "academicYear": {
+              "additionalProperties": {},
+              "properties": {},
+              "type": "object"
+            },
+            "academicYearId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "id": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "photoUrl": {
+              "type": "string"
+            },
+            "student": {
+              "additionalProperties": {},
+              "properties": {},
+              "type": "object"
+            },
+            "studentId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "uploadedAt": {
+              "description": "Horodatage ISO 8601.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "studentId",
+            "academicYearId",
+            "photoUrl",
+            "uploadedAt",
+            "student",
+            "academicYear"
+          ],
+          "type": "object"
+        },
+        "type": "array"
       },
       "inscriptions.ProfilEleveEntree": {
         "additionalProperties": false,
@@ -2144,6 +3788,131 @@
         "required": [
           "message"
         ],
+        "type": "object"
+      },
+      "inscriptions.RenouvellementsReponse": {
+        "additionalProperties": {},
+        "description": "Élèves ACTIVE de l'année courante sans photo ou à renouveler (3 années scolaires ou plus) ; aucun nom. Sans année courante : liste vide.",
+        "properties": {
+          "anneeCourante": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "description": "Année scolaire ; comparée par sa date de début.",
+                "properties": {
+                  "academicYearId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "debut": {
+                    "description": "Date AAAA-MM-JJ.",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                    "type": "string"
+                  },
+                  "libelle": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "academicYearId",
+                  "libelle",
+                  "debut"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eleves": {
+            "items": {
+              "additionalProperties": {},
+              "properties": {
+                "classSessionId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                  "type": "string"
+                },
+                "derniereAnnee": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": {},
+                      "description": "Année scolaire ; comparée par sa date de début.",
+                      "properties": {
+                        "academicYearId": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "debut": {
+                          "description": "Date AAAA-MM-JJ.",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                          "type": "string"
+                        },
+                        "libelle": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "academicYearId",
+                        "libelle",
+                        "debut"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "enrollmentId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                  "type": "string"
+                },
+                "etat": {
+                  "enum": [
+                    "SANS_PHOTO",
+                    "A_RENOUVELER"
+                  ],
+                  "type": "string"
+                },
+                "studentId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "studentId",
+                "enrollmentId",
+                "classSessionId",
+                "etat",
+                "derniereAnnee"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "anneeCourante",
+          "eleves"
+        ],
+        "type": "object"
+      },
+      "inscriptions.RequetePhotosEleve": {
+        "additionalProperties": {},
+        "description": "Paramètres de requête (query string).",
+        "properties": {
+          "academicYearId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "menfp.ApercuReponse": {

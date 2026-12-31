@@ -6,8 +6,8 @@ validateurs et valide chaque réponse avant usage). Ne pas la modifier à la mai
 
 - Dépôt d'origine : `school_management_server`
 - Chemin d'origine : `contract/openapi.json`
-- Commit serveur : `591a861f7f03ced6b2a74736f2e20a4d67c01a6e`
-- SHA-256 de la copie : `0d16ce23b519bcff989e90e0784174d91436e7ec21e3f34471685c540badc603`
+- Commit serveur : `0bffd26358c856343e7eded3169b7d9179cee995`
+- SHA-256 de la copie : `6bfc8e864c24a89537963a8406a3caff770eaaf484f8abd18202778918ae21c3`
 
 ## Mettre à jour
 

@@ -1,6 +1,6 @@
 // GÉNÉRÉ par tools/contract/generate.mjs (npm run contract:generate). NE PAS MODIFIER.
-// Source : contract/openapi.json, copie du serveur au commit 591a861f7f03ced6b2a74736f2e20a4d67c01a6e
-// SHA-256 de la copie : 0d16ce23b519bcff989e90e0784174d91436e7ec21e3f34471685c540badc603
+// Source : contract/openapi.json, copie du serveur au commit 0bffd26358c856343e7eded3169b7d9179cee995
+// SHA-256 de la copie : 6bfc8e864c24a89537963a8406a3caff770eaaf484f8abd18202778918ae21c3
 // Lecteur tolérant : additionalProperties:false retiré avant génération (ADR-007).
 // format uuid : zod.guid() + pattern du contrat (voir tools/contract/generate.mjs).
 /**
@@ -1502,6 +1502,488 @@ export const PostApiMenfpSallesClassSessionIdRapports409Response = zod.union([zo
   "code": zod.string(),
   "message": zod.string()
 }).describe('Refus typé (ADR-008 § 6) : RuleViolation 400, NotFound 404, Conflict 409.')])
+
+
+/**
+ * @summary Lister les photos (filtres facultatifs studentId, academicYearId), la plus récente d'abord (forme inchangée).
+ */
+export const getApiPromotionPhotos200ResponseAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotos200ResponseIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotos200ResponseStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const GetApiPromotionPhotos200ResponseItem = zod.looseObject({
+  "academicYear": zod.record(zod.string(), zod.unknown()),
+  "academicYearId": zod.guid().regex(getApiPromotionPhotos200ResponseAcademicYearIdRegExp),
+  "id": zod.guid().regex(getApiPromotionPhotos200ResponseIdRegExp),
+  "photoUrl": zod.string(),
+  "student": zod.record(zod.string(), zod.unknown()),
+  "studentId": zod.guid().regex(getApiPromotionPhotos200ResponseStudentIdRegExp),
+  "uploadedAt": zod.iso.datetime({"offset":true}).describe('Horodatage ISO 8601.')
+})
+export const GetApiPromotionPhotos200Response = zod.array(GetApiPromotionPhotos200ResponseItem)
+
+export const GetApiPromotionPhotos401Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotos403Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotos500Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+
+/**
+ * @summary Photos d'un élève par année, photo de profil, renouvellement ; photo d'un document avec ?academicYearId= (RequetePhotosEleve).
+ */
+export const getApiPromotionPhotosElevesStudentIdPathStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const GetApiPromotionPhotosElevesStudentIdParams = zod.object({
+  "studentId": zod.guid().regex(getApiPromotionPhotosElevesStudentIdPathStudentIdRegExp)
+})
+
+export const getApiPromotionPhotosElevesStudentId200ResponseAnneesItemAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponseAnneesItemDebutRegExp = new RegExp('^\\d{4}-\\d{2}-\\d{2}$');
+export const getApiPromotionPhotosElevesStudentId200ResponseAnneesItemPhotoOneIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponsePhotoDeProfilOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponsePhotoDuDocumentOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponseRenouvellementAnneeCouranteOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponseRenouvellementAnneeCouranteOneDebutRegExp = new RegExp('^\\d{4}-\\d{2}-\\d{2}$');
+export const getApiPromotionPhotosElevesStudentId200ResponseRenouvellementDerniereAnneeOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosElevesStudentId200ResponseRenouvellementDerniereAnneeOneDebutRegExp = new RegExp('^\\d{4}-\\d{2}-\\d{2}$');
+export const getApiPromotionPhotosElevesStudentId200ResponseStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const GetApiPromotionPhotosElevesStudentId200Response = zod.looseObject({
+  "annees": zod.array(zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponseAnneesItemAcademicYearIdRegExp),
+  "courante": zod.boolean(),
+  "debut": zod.string().regex(getApiPromotionPhotosElevesStudentId200ResponseAnneesItemDebutRegExp).describe('Date AAAA-MM-JJ.'),
+  "inscrit": zod.boolean().describe('false : photo gardée d\'une année sans inscription.'),
+  "libelle": zod.string(),
+  "photo": zod.union([zod.looseObject({
+  "id": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponseAnneesItemPhotoOneIdRegExp),
+  "photoUrl": zod.string(),
+  "uploadedAt": zod.iso.datetime({"offset":true}).describe('Horodatage ISO 8601.')
+}),zod.null()])
+})),
+  "photoDeProfil": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponsePhotoDeProfilOneAcademicYearIdRegExp),
+  "photoUrl": zod.string()
+}),zod.null()]),
+  "photoDuDocument": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponsePhotoDuDocumentOneAcademicYearIdRegExp),
+  "photoUrl": zod.string(),
+  "provenance": zod.enum(['ANNEE', 'AVANT', 'APRES'])
+}),zod.null()]).optional().describe('Présent seulement avec ?academicYearId= : photo de l\'année, sinon la plus récente d\'avant, sinon la plus proche d\'après, sinon null (vignette).'),
+  "renouvellement": zod.looseObject({
+  "anneeCourante": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponseRenouvellementAnneeCouranteOneAcademicYearIdRegExp),
+  "debut": zod.string().regex(getApiPromotionPhotosElevesStudentId200ResponseRenouvellementAnneeCouranteOneDebutRegExp).describe('Date AAAA-MM-JJ.'),
+  "libelle": zod.string()
+}).describe('Année scolaire ; comparée par sa date de début.'),zod.null()]),
+  "derniereAnnee": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponseRenouvellementDerniereAnneeOneAcademicYearIdRegExp),
+  "debut": zod.string().regex(getApiPromotionPhotosElevesStudentId200ResponseRenouvellementDerniereAnneeOneDebutRegExp).describe('Date AAAA-MM-JJ.'),
+  "libelle": zod.string()
+}).describe('Année scolaire ; comparée par sa date de début.'),zod.null()]),
+  "etat": zod.enum(['A_JOUR', 'A_RENOUVELER', 'SANS_PHOTO', 'SANS_ANNEE_COURANTE'])
+}),
+  "studentId": zod.guid().regex(getApiPromotionPhotosElevesStudentId200ResponseStudentIdRegExp)
+}).describe('Années d\'inscription de l\'élève (et années ayant une photo), la plus récente d\'abord ; aucun nom.')
+
+export const GetApiPromotionPhotosElevesStudentId400Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+export const GetApiPromotionPhotosElevesStudentId401Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotosElevesStudentId403Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotosElevesStudentId404Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+export const GetApiPromotionPhotosElevesStudentId500Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+
+/**
+ * @summary Élèves actifs de l'année courante sans photo ou dont la photo est à renouveler (signalement, jamais bloquant).
+ */
+export const getApiPromotionPhotosRenouvellements200ResponseAnneeCouranteOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosRenouvellements200ResponseAnneeCouranteOneDebutRegExp = new RegExp('^\\d{4}-\\d{2}-\\d{2}$');
+export const getApiPromotionPhotosRenouvellements200ResponseElevesItemClassSessionIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosRenouvellements200ResponseElevesItemDerniereAnneeOneAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosRenouvellements200ResponseElevesItemDerniereAnneeOneDebutRegExp = new RegExp('^\\d{4}-\\d{2}-\\d{2}$');
+export const getApiPromotionPhotosRenouvellements200ResponseElevesItemEnrollmentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiPromotionPhotosRenouvellements200ResponseElevesItemStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const GetApiPromotionPhotosRenouvellements200Response = zod.looseObject({
+  "anneeCourante": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosRenouvellements200ResponseAnneeCouranteOneAcademicYearIdRegExp),
+  "debut": zod.string().regex(getApiPromotionPhotosRenouvellements200ResponseAnneeCouranteOneDebutRegExp).describe('Date AAAA-MM-JJ.'),
+  "libelle": zod.string()
+}).describe('Année scolaire ; comparée par sa date de début.'),zod.null()]),
+  "eleves": zod.array(zod.looseObject({
+  "classSessionId": zod.guid().regex(getApiPromotionPhotosRenouvellements200ResponseElevesItemClassSessionIdRegExp),
+  "derniereAnnee": zod.union([zod.looseObject({
+  "academicYearId": zod.guid().regex(getApiPromotionPhotosRenouvellements200ResponseElevesItemDerniereAnneeOneAcademicYearIdRegExp),
+  "debut": zod.string().regex(getApiPromotionPhotosRenouvellements200ResponseElevesItemDerniereAnneeOneDebutRegExp).describe('Date AAAA-MM-JJ.'),
+  "libelle": zod.string()
+}).describe('Année scolaire ; comparée par sa date de début.'),zod.null()]),
+  "enrollmentId": zod.guid().regex(getApiPromotionPhotosRenouvellements200ResponseElevesItemEnrollmentIdRegExp),
+  "etat": zod.enum(['SANS_PHOTO', 'A_RENOUVELER']),
+  "studentId": zod.guid().regex(getApiPromotionPhotosRenouvellements200ResponseElevesItemStudentIdRegExp)
+}))
+}).describe('Élèves ACTIVE de l\'année courante sans photo ou à renouveler (3 années scolaires ou plus) ; aucun nom. Sans année courante : liste vide.')
+
+export const GetApiPromotionPhotosRenouvellements401Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotosRenouvellements403Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiPromotionPhotosRenouvellements500Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+
+/**
+ * @summary Ajouter ou corriger la photo d'un élève pour une année scolaire (route historique, champs inchangés).
+ */
+export const postApiPromotionPhotosUploadBodyAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const postApiPromotionPhotosUploadBodyStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const PostApiPromotionPhotosUploadBody = zod.object({
+  "academicYearId": zod.guid().regex(postApiPromotionPhotosUploadBodyAcademicYearIdRegExp),
+  "photo": zod.instanceof(Blob),
+  "studentId": zod.guid().regex(postApiPromotionPhotosUploadBodyStudentIdRegExp)
+}).describe('Corps multipart/form-data.')
+
+export const postApiPromotionPhotosUpload200ResponsePhotoAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const postApiPromotionPhotosUpload200ResponsePhotoIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const postApiPromotionPhotosUpload200ResponsePhotoStudentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const PostApiPromotionPhotosUpload200Response = zod.looseObject({
+  "geste": zod.enum(['AJOUT', 'CORRECTION']).describe('AJOUT : l\'année n\'avait pas de photo ; CORRECTION : elle est remplacée.'),
+  "message": zod.string(),
+  "photo": zod.looseObject({
+  "academicYearId": zod.guid().regex(postApiPromotionPhotosUpload200ResponsePhotoAcademicYearIdRegExp),
+  "id": zod.guid().regex(postApiPromotionPhotosUpload200ResponsePhotoIdRegExp),
+  "photoUrl": zod.string(),
+  "studentId": zod.guid().regex(postApiPromotionPhotosUpload200ResponsePhotoStudentIdRegExp),
+  "uploadedAt": zod.iso.datetime({"offset":true}).describe('Horodatage ISO 8601.')
+}),
+  "photoDeProfil": zod.string().nullable().describe('Photo de profil après le geste : photo de l\'année la plus récente.')
+}).describe('Photo enregistrée ; une ligne STUDENT_PHOTO_ADDED ou STUDENT_PHOTO_CORRECTED au journal.')
+
+export const PostApiPromotionPhotosUpload400Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+export const PostApiPromotionPhotosUpload401Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const PostApiPromotionPhotosUpload403Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const PostApiPromotionPhotosUpload404Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+export const PostApiPromotionPhotosUpload500Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6), codes ELEVE_PROFIL_*, message en français ; jamais de message PostgreSQL.')
+
+
+/**
+ * @summary Rapport statistique d'une salle à une étape (chantier 4, lot A) : mêmes chiffres que le bulletin, un tableau par filière, statistiques de la salle, statut CLOTUREE ou PROVISOIRE.
+ */
+export const getApiRapportsClasseQueryClassSessionIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasseQueryStepIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+
+
+export const GetApiRapportsClasseQueryParams = zod.object({
+  "classSessionId": zod.guid().regex(getApiRapportsClasseQueryClassSessionIdRegExp),
+  "stepId": zod.guid().regex(getApiRapportsClasseQueryStepIdRegExp)
+})
+
+export const getApiRapportsClasse200ResponseDepartsACompleterItemEnrollmentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseEnteteAnneeAcademicYearIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseEnteteClasseClassTypeIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseEnteteEtapeNumeroMin = -9007199254740991;
+export const getApiRapportsClasse200ResponseEnteteEtapeNumeroMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseEnteteEtapeStepIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseEnteteSalleClassSessionIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemElevesItemCasesItemClassSubjectIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemElevesItemEnrollmentIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemElevesItemRangOneExclusiveMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemElevesItemRangOneMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemFiliereOneTrackIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemMatieresItemClassSubjectIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemMatieresItemSubjectIdRegExp = new RegExp('^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$');
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionAMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionAMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionAMinOne = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionAMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionBMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionBMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionBMinOne = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionBMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionCMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionCMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionCMinOne = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionCMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionDMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionDMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionEMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemRepartitionEMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesDispensesEtapeMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesDispensesEtapeMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesEchecsMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesEchecsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesEvaluesMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesEvaluesMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesIncompletsMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesIncompletsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesInscritsMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesInscritsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesNonEvaluesMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesNonEvaluesMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesReussisMin = 0;
+export const getApiRapportsClasse200ResponseGroupesItemStatistiquesReussisMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionAMin = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionAMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionAMinOne = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionAMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionBMin = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionBMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionBMinOne = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionBMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionCMin = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionCMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionCMinOne = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionCMaxOne = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionDMin = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionDMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleRepartitionEMin = 0;
+export const getApiRapportsClasse200ResponseSalleRepartitionEMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesDispensesEtapeMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesDispensesEtapeMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesEchecsMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesEchecsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesEvaluesMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesEvaluesMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesIncompletsMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesIncompletsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesInscritsMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesInscritsMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesNonEvaluesMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesNonEvaluesMax = 9007199254740991;
+
+export const getApiRapportsClasse200ResponseSalleStatistiquesReussisMin = 0;
+export const getApiRapportsClasse200ResponseSalleStatistiquesReussisMax = 9007199254740991;
+
+
+
+export const GetApiRapportsClasse200Response = zod.object({
+  "avertissements": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "departsACompleter": zod.array(zod.object({
+  "codeFiliere": zod.string().nullable(),
+  "dateDepart": zod.union([zod.string().describe('Jour AAAA-MM-JJ.'),zod.null()]),
+  "enrollmentId": zod.guid().regex(getApiRapportsClasse200ResponseDepartsACompleterItemEnrollmentIdRegExp),
+  "nom": zod.string(),
+  "prenom": zod.string()
+})),
+  "entete": zod.object({
+  "annee": zod.object({
+  "academicYearId": zod.guid().regex(getApiRapportsClasse200ResponseEnteteAnneeAcademicYearIdRegExp),
+  "libelle": zod.string()
+}),
+  "classe": zod.object({
+  "classTypeId": zod.guid().regex(getApiRapportsClasse200ResponseEnteteClasseClassTypeIdRegExp),
+  "classeExamen": zod.boolean(),
+  "niveau": zod.string()
+}),
+  "dateDuJour": zod.string().describe('Jour AAAA-MM-JJ.'),
+  "ecole": zod.string().nullable(),
+  "etape": zod.object({
+  "dateFin": zod.union([zod.string().describe('Jour AAAA-MM-JJ.'),zod.null()]),
+  "enCours": zod.boolean(),
+  "examenBlanc": zod.boolean(),
+  "nom": zod.string(),
+  "numero": zod.int().min(getApiRapportsClasse200ResponseEnteteEtapeNumeroMin).max(getApiRapportsClasse200ResponseEnteteEtapeNumeroMax),
+  "stepId": zod.guid().regex(getApiRapportsClasse200ResponseEnteteEtapeStepIdRegExp)
+}),
+  "salle": zod.object({
+  "classSessionId": zod.guid().regex(getApiRapportsClasse200ResponseEnteteSalleClassSessionIdRegExp),
+  "lettre": zod.string()
+}),
+  "statut": zod.enum(['CLOTUREE', 'PROVISOIRE'])
+}),
+  "groupes": zod.array(zod.object({
+  "cle": zod.string().describe('trackId, ou « none » (sans filière).'),
+  "eleves": zod.array(zod.object({
+  "cases": zod.array(zod.object({
+  "bareme": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "classSubjectId": zod.guid().regex(getApiRapportsClasse200ResponseGroupesItemElevesItemCasesItemClassSubjectIdRegExp),
+  "etat": zod.enum(['NOTEE', 'MANQUANTE', 'DISPENSEE', 'NON_CONCERNEE']),
+  "note": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()])
+})),
+  "codeFiliere": zod.string().nullable(),
+  "dateDepart": zod.union([zod.string().describe('Jour AAAA-MM-JJ.'),zod.null()]),
+  "enrollmentId": zod.guid().regex(getApiRapportsClasse200ResponseGroupesItemElevesItemEnrollmentIdRegExp),
+  "lettre": zod.union([zod.enum(['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'E']),zod.null()]),
+  "mention": zod.enum(['REUSSI', 'ECHEC', 'INCOMPLET', 'NON_EVALUE', 'DISPENSE_ETAPE']).describe('Priorité : DISPENSE_ETAPE > NON_EVALUE > INCOMPLET > REUSSI/ECHEC (moyenne imprimée ≥ 7,00).'),
+  "moyenne": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "moyenneArrondie": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "nom": zod.string(),
+  "prenom": zod.string(),
+  "rang": zod.union([zod.int().gt(getApiRapportsClasse200ResponseGroupesItemElevesItemRangOneExclusiveMin).max(getApiRapportsClasse200ResponseGroupesItemElevesItemRangOneMax),zod.null()]),
+  "statut": zod.enum(['ACTIVE', 'TRANSFERRED', 'DROPPED', 'GRADUATED'])
+})),
+  "filiere": zod.union([zod.object({
+  "code": zod.string().nullable(),
+  "trackId": zod.guid().regex(getApiRapportsClasse200ResponseGroupesItemFiliereOneTrackIdRegExp)
+}),zod.null()]),
+  "matieres": zod.array(zod.object({
+  "bareme": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "baremeHeterogene": zod.boolean(),
+  "classSubjectId": zod.guid().regex(getApiRapportsClasse200ResponseGroupesItemMatieresItemClassSubjectIdRegExp),
+  "moyenneAuBareme": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "moyenneClasse": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "nom": zod.string(),
+  "rubrique": zod.enum(['R1', 'R2', 'R3']),
+  "subjectId": zod.guid().regex(getApiRapportsClasse200ResponseGroupesItemMatieresItemSubjectIdRegExp)
+})),
+  "repartition": zod.object({
+  "A": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionAMin).max(getApiRapportsClasse200ResponseGroupesItemRepartitionAMax),
+  "A+": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionAMinOne).max(getApiRapportsClasse200ResponseGroupesItemRepartitionAMaxOne),
+  "B": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionBMin).max(getApiRapportsClasse200ResponseGroupesItemRepartitionBMax),
+  "B+": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionBMinOne).max(getApiRapportsClasse200ResponseGroupesItemRepartitionBMaxOne),
+  "C": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionCMin).max(getApiRapportsClasse200ResponseGroupesItemRepartitionCMax),
+  "C+": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionCMinOne).max(getApiRapportsClasse200ResponseGroupesItemRepartitionCMaxOne),
+  "D": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionDMin).max(getApiRapportsClasse200ResponseGroupesItemRepartitionDMax),
+  "E": zod.int().min(getApiRapportsClasse200ResponseGroupesItemRepartitionEMin).max(getApiRapportsClasse200ResponseGroupesItemRepartitionEMax)
+}),
+  "statistiques": zod.object({
+  "dispensesEtape": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesDispensesEtapeMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesDispensesEtapeMax),
+  "echecs": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesEchecsMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesEchecsMax),
+  "evalues": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesEvaluesMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesEvaluesMax),
+  "incomplets": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesIncompletsMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesIncompletsMax),
+  "inscrits": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesInscritsMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesInscritsMax),
+  "maximum": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "mediane": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "minimum": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "moyenne": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "nonEvalues": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesNonEvaluesMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesNonEvaluesMax),
+  "reussis": zod.int().min(getApiRapportsClasse200ResponseGroupesItemStatistiquesReussisMin).max(getApiRapportsClasse200ResponseGroupesItemStatistiquesReussisMax),
+  "tauxReussite": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]).describe('réussis / évalués, entre 0 et 1, non arrondi (division Decimal à 20 chiffres significatifs : 1/3 → 0.33333333333333333333) ; null si aucun évalué. Les effectifs réussis et évalués sont fournis à part.')
+})
+})),
+  "salle": zod.object({
+  "repartition": zod.object({
+  "A": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionAMin).max(getApiRapportsClasse200ResponseSalleRepartitionAMax),
+  "A+": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionAMinOne).max(getApiRapportsClasse200ResponseSalleRepartitionAMaxOne),
+  "B": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionBMin).max(getApiRapportsClasse200ResponseSalleRepartitionBMax),
+  "B+": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionBMinOne).max(getApiRapportsClasse200ResponseSalleRepartitionBMaxOne),
+  "C": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionCMin).max(getApiRapportsClasse200ResponseSalleRepartitionCMax),
+  "C+": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionCMinOne).max(getApiRapportsClasse200ResponseSalleRepartitionCMaxOne),
+  "D": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionDMin).max(getApiRapportsClasse200ResponseSalleRepartitionDMax),
+  "E": zod.int().min(getApiRapportsClasse200ResponseSalleRepartitionEMin).max(getApiRapportsClasse200ResponseSalleRepartitionEMax)
+}),
+  "statistiques": zod.object({
+  "dispensesEtape": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesDispensesEtapeMin).max(getApiRapportsClasse200ResponseSalleStatistiquesDispensesEtapeMax),
+  "echecs": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesEchecsMin).max(getApiRapportsClasse200ResponseSalleStatistiquesEchecsMax),
+  "evalues": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesEvaluesMin).max(getApiRapportsClasse200ResponseSalleStatistiquesEvaluesMax),
+  "incomplets": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesIncompletsMin).max(getApiRapportsClasse200ResponseSalleStatistiquesIncompletsMax),
+  "inscrits": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesInscritsMin).max(getApiRapportsClasse200ResponseSalleStatistiquesInscritsMax),
+  "maximum": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "mediane": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "minimum": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "moyenne": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]),
+  "nonEvalues": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesNonEvaluesMin).max(getApiRapportsClasse200ResponseSalleStatistiquesNonEvaluesMax),
+  "reussis": zod.int().min(getApiRapportsClasse200ResponseSalleStatistiquesReussisMin).max(getApiRapportsClasse200ResponseSalleStatistiquesReussisMax),
+  "tauxReussite": zod.union([zod.string().describe('Nombre décimal exact, en chaîne à point (ex. « 6 », « 6.995 »).'),zod.null()]).describe('réussis / évalués, entre 0 et 1, non arrondi (division Decimal à 20 chiffres significatifs : 1/3 → 0.33333333333333333333) ; null si aucun évalué. Les effectifs réussis et évalués sont fournis à part.')
+})
+})
+})
+
+export const GetApiRapportsClasse400Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6) : RuleViolation 400, NotFound 404.')
+
+export const GetApiRapportsClasse401Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiRapportsClasse403Response = zod.object({
+  "message": zod.string()
+}).describe('Refus d\'accès de l\'autorisateur (401, 403).')
+
+export const GetApiRapportsClasse404Response = zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+}).describe('Refus typé (ADR-008 § 6) : RuleViolation 400, NotFound 404.')
 
 
 /**
