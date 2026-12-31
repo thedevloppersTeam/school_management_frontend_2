@@ -62,7 +62,9 @@ export async function envoyerPhotoDAnnee(
         // Pas la table CODE_MESSAGES pour les codes IMAGE_* : ses libellés
         // (2 Mo, PNG ou JPEG) sont ceux des images de champs personnalisés,
         // pas ceux des photos d'année (5 Mo, JPEG, PNG, WEBP).
-        : messageDuServeur(err) ?? toMessage(err, "lors de l'envoi de la photo"),
+        // Sans contexte accolé (C2) : « Connexion impossible. Vérifiez votre
+        // accès internet. », et non « … internet lors de l'envoi de la photo. »
+        : messageDuServeur(err) ?? toMessage(err),
     }
   }
 

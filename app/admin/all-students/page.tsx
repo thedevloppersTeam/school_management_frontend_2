@@ -774,7 +774,6 @@ export default function StudentsManagementPage() {
                   onOpenChange={setEnrollOpen}
                   academicYearId={year.id}
                   onSuccess={() => { setEnrollOpen(false); loadStudents() }}
-                  onEnrolled={() => { loadStudents() }}
                   trigger={
                     <Button size="sm" onClick={() => setEnrollOpen(true)}>
                       <PlusIcon className="mr-2 h-4 w-4" />

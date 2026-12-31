@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { clientFetch as apiFetch } from "@/lib/client-fetch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -61,13 +61,12 @@ interface StudentEnrollFormProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   academicYearId: string;
-  onSuccess: () => void;
   /**
-   * Élève inscrit, mais sa photo ou ses champs personnalisés ne sont pas
-   * enregistrés : la fenêtre reste ouverte pour l'avertissement, la liste peut
-   * déjà se recharger (R11).
+   * Inscription terminée : la page ferme la fenêtre et recharge sa liste.
+   * Après une inscription avec avertissement (photo ou champs refusés), il
+   * n'est appelé qu'à la FERMETURE de la fenêtre (C1).
    */
-  onEnrolled?: () => void;
+  onSuccess: () => void;
   trigger?: React.ReactNode;
 }
 
@@ -130,7 +129,6 @@ export function StudentEnrollForm({
   onOpenChange,
   academicYearId,
   onSuccess,
-  onEnrolled,
   trigger,
 }: StudentEnrollFormProps) {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
@@ -139,6 +137,11 @@ export function StudentEnrollForm({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   // Élève inscrit, suites refusées (photo, champs personnalisés) : R11.
   const [avertissements, setAvertissements] = useState<string[]>([]);
+  // C1 : un élève a été inscrit avec un avertissement. La liste ne se recharge
+  // qu'à la fermeture : recharger tout de suite rendait le squelette de la
+  // page, qui démontait ce formulaire et perdait l'avertissement.
+  const inscritARechargerRef = useRef(false);
+  const contenuRef = useRef<HTMLDivElement | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoSubmitting, setPhotoSubmitting] = useState(false);
@@ -470,13 +473,16 @@ export function StudentEnrollForm({
       if (input) input.value = "";
 
       if (messages.avertissements.length === 0) {
+        // Ferme et recharge, y compris pour une inscription avec avertissement
+        // faite plus tôt dans la même fenêtre.
+        inscritARechargerRef.current = false;
         setSuccessMsg(`${nom} inscrit(e) avec succès.`);
         onSuccess();
         return;
       }
+      inscritARechargerRef.current = true;
       setSuccessMsg(messages.succes);
       setAvertissements(messages.avertissements);
-      onEnrolled?.();
     } finally {
       setPhotoSubmitting(false);
       setSubmitting(false);
@@ -640,21 +646,31 @@ export function StudentEnrollForm({
     );
   };
 
+  // Avertissement visible sans défiler : le haut de la fenêtre revient à l'écran.
+  useEffect(() => {
+    if (avertissements.length > 0) contenuRef.current?.scrollTo({ top: 0 });
+  }, [avertissements]);
+
+  // Tous les moyens de fermer passent ici : bouton Annuler, croix, Échap,
+  // clic à l'extérieur (onOpenChange du Dialog).
   const handleClose = (v: boolean) => {
+    const recharger = !v && inscritARechargerRef.current;
     if (!v) {
+      inscritARechargerRef.current = false;
       setApiError(null);
       setSuccessMsg(null);
       setAvertissements([]);
       setPhotoError(null);
     }
     onOpenChange(v);
+    if (recharger) onSuccess();
   };
 
   // ─── Render ──────────────────────────────────────────────────────────────
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <DialogContent ref={contenuRef} className="max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <DialogHeader>
           <DialogTitle className="font-serif text-2xl font-bold tracking-tight text-neutral-900 leading-tight">
             Inscrire un élève

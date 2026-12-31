@@ -28,14 +28,21 @@ export type IssueInscription =
   | { etat: "ECHEC"; message: string }
   | { etat: "INSCRIT"; studentId: string; photo: Suite; champs: "ENREGISTRES" | { echec: string } }
 
-/** Raison d'un refus après l'inscription : message du serveur s'il en donne un. */
-function raison(err: unknown, contexte: string): string {
+/**
+ * Raison d'un refus après l'inscription : message du serveur s'il en donne un ;
+ * message d'une `Error` simple, déjà rédigé pour l'écran (photo refusée) ;
+ * sinon toMessage, sans contexte accolé (C2) : une coupure réseau (TypeError)
+ * donne « Connexion impossible. Vérifiez votre accès internet. », jamais le
+ * texte brut du navigateur.
+ */
+function raison(err: unknown): string {
   if (err instanceof ApiError) {
     const corps = err.body as { message?: unknown } | undefined
     if (corps && typeof corps.message === "string" && corps.message.trim()) return corps.message.trim()
+    return toMessage(err)
   }
-  if (err instanceof Error && !(err instanceof ApiError) && err.message.trim()) return err.message.trim()
-  return toMessage(err, contexte)
+  if (err instanceof Error && err.name === "Error" && err.message.trim()) return err.message.trim()
+  return toMessage(err)
 }
 
 export async function inscrireEleve(etapes: EtapesInscription): Promise<IssueInscription> {
@@ -52,7 +59,7 @@ export async function inscrireEleve(etapes: EtapesInscription): Promise<IssueIns
       await etapes.envoyerPhoto(studentId)
       photo = "ENREGISTREE"
     } catch (err) {
-      photo = { echec: raison(err, "lors de l'envoi de la photo") }
+      photo = { echec: raison(err) }
     }
   }
 
@@ -60,7 +67,7 @@ export async function inscrireEleve(etapes: EtapesInscription): Promise<IssueIns
   try {
     await etapes.enregistrerChamps(studentId)
   } catch (err) {
-    champs = { echec: raison(err, "lors de l'enregistrement des champs personnalisés") }
+    champs = { echec: raison(err) }
   }
 
   return { etat: "INSCRIT", studentId, photo, champs }
