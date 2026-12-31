@@ -9,7 +9,6 @@ import {
   buildDisciplineGroup,
   buildSubjectGroups,
   cellFor,
-  choosePhoto,
   formatBirthDate,
   formatCoeff,
   formatNumber,
@@ -405,14 +404,10 @@ function discipline(rows: Array<ApiBehaviorRow | null>, exemptedSteps: Set<strin
   check('T18 légende : plages', legend()[1].range, GRADE_SCALE[1].range)
 }
 
-// ── T22 — photo (pure) ──────────────────────────────────────────────────────
-
-check('T22 photo de promotion de l’année : prise',
-  choosePhoto([{ academicYearId: 'y0', photoUrl: '/p0.jpg' }, { academicYearId: 'y1', photoUrl: '/p1.jpg' }], 'y1', '/profil.jpg'), '/p1.jpg')
-check('T22 sans photo de promotion : profil', choosePhoto([], 'y1', '/profil.jpg'), '/profil.jpg')
-check('T22 sans aucune photo : null', choosePhoto([], 'y1', null), 'null')
-check('T22 photo d’une AUTRE année seulement : null', choosePhoto([{ academicYearId: 'y0', photoUrl: '/p0.jpg' }], 'y1', null), 'null')
-check('T22 photo de l’année vide : profil', choosePhoto([{ academicYearId: 'y1', photoUrl: '' }], 'y1', '/profil.jpg'), '/profil.jpg')
+// ── T22 — photo : la règle n'est plus calculée ici. Depuis le chantier 3,
+// lot B (décision d'Edy du 2026-12-28, remplace G8), le serveur rend
+// `photoDuDocument` ; le choix est testé par build.test.ts et par
+// lib/photos/__tests__/photo-document.test.ts (même photo que le bulletin).
 
 // ── T24 — date de naissance, année scolaire, nombres ────────────────────────
 

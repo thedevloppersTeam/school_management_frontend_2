@@ -14,6 +14,7 @@ import {
   type StudentAuditLogQuery,
   type StudentAuditLogRow,
 } from "@/lib/api/enrollment-corrections"
+import { phrasePhoto } from "@/lib/photos/journal"
 
 // ── Helpers d'affichage ──────────────────────────────────────────────────────
 
@@ -36,10 +37,13 @@ function assignmentLabel(part?: { className?: string; trackName?: string | null 
 }
 
 /**
- * Phrase de la ligne, après le nom de l'élève. Seule ASSIGNMENT_CORRECTED est
- * écrite à ce jour ; les autres gestes retombent sur leur libellé seul.
+ * Phrase de la ligne, après le nom de l'élève : ASSIGNMENT_CORRECTED et les
+ * gestes photo (avec leur année) ; les autres gestes retombent sur leur
+ * libellé seul.
  */
 function describe(log: StudentAuditLogRow): string | null {
+  const photo = phrasePhoto(log)
+  if (photo) return photo
   if (log.action !== "ASSIGNMENT_CORRECTED" || !log.details) return null
 
   const { from, to, gradesDeleted, gradesMoved } = log.details

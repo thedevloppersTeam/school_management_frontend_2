@@ -1,5 +1,10 @@
 "use client"
 
+// Fenêtre « Ajouter / Corriger la photo AAAA-AAAA » : photo d'UNE année
+// scolaire (chantier 3, lot B, R2 à R4, R13). Une seule requête
+// (lib/photos/envoi.ts) : le serveur décide du geste et tient la photo de
+// profil ; corriger une ancienne année ne change pas l'avatar.
+
 import { useEffect, useRef, useState } from "react"
 import { useToast } from "@/components/ui/use-toast"
 import { Button } from "@/components/ui/button"
@@ -12,113 +17,57 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { CameraIcon, ImageIcon, UploadIcon, UserIcon } from "lucide-react"
-import { toMessage } from "@/lib/errors"
+import { AlertTriangleIcon, CameraIcon, ImageIcon, UploadIcon, UserIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { normalizeUploadUrl } from "@/lib/upload-url"
+import {
+  envoyerPhotoDAnnee,
+  libellesFenetre,
+  messageSucces,
+  refusLocal,
+  PHOTO_CONSIGNE,
+  PHOTO_FORMATS,
+  type IssueEnvoi,
+} from "@/lib/photos/envoi"
+
+export type PhotoEnvoyee = Extract<IssueEnvoi, { ok: true }>
 
 interface PromotionPhotoModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   studentId: string
-  userId?: string
   studentName: string
   studentCode: string
   academicYearId: string
-  academicYearName: string
+  /** Libellé de l'année, « AAAA-AAAA ». */
+  academicYearLabel: string
+  /** Photo actuelle de CETTE année : sa présence fait du geste une correction. */
   currentPhotoUrl?: string | null
-  onUploaded?: (newPhotoUrl: string) => void
-}
-
-const MAX_BYTES = 5 * 1024 * 1024 // 5 MB (matches backend)
-const ALLOWED = ["image/jpeg", "image/png", "image/webp"]
-
-type PromotionPhotoLike = {
-  studentId?: unknown
-  academicYearId?: unknown
-  photoUrl?: unknown
-}
-
-function asPhoto(value: unknown): PromotionPhotoLike | null {
-  return value && typeof value === "object" ? value as PromotionPhotoLike : null
-}
-
-function extractPhotoUrl(value: unknown): string | null {
-  const root = asPhoto(value) as (PromotionPhotoLike & {
-    photo?: unknown
-    promotionPhoto?: unknown
-    data?: unknown
-  }) | null
-
-  const candidates = [
-    root?.photo,
-    root?.promotionPhoto,
-    root?.data,
-    root,
-  ]
-
-  for (const candidate of candidates) {
-    const photo = asPhoto(candidate)
-    if (typeof photo?.photoUrl === "string" && photo.photoUrl.trim()) {
-      return photo.photoUrl.trim()
-    }
-  }
-
-  return null
-}
-
-function normalizePhotoList(value: unknown): PromotionPhotoLike[] {
-  if (Array.isArray(value)) return value.map(asPhoto).filter((photo): photo is PromotionPhotoLike => photo !== null)
-
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>
-    for (const key of ["photos", "promotionPhotos", "data", "items"]) {
-      if (Array.isArray(record[key])) {
-        return record[key].map(asPhoto).filter((photo): photo is PromotionPhotoLike => photo !== null)
-      }
-    }
-  }
-
-  return []
-}
-
-async function verifyUploadedPhoto(studentId: string, academicYearId: string): Promise<string | null> {
-  const params = new URLSearchParams({ studentId, academicYearId, _t: String(Date.now()) })
-  const response = await fetch(`/api/promotion-photos?${params.toString()}`, {
-    credentials: "include",
-    cache: "no-store",
-  })
-
-  if (!response.ok) return null
-
-  const payload: unknown = await response.json().catch(() => null)
-  const photo = normalizePhotoList(payload).find((item) =>
-    item.studentId === studentId && item.academicYearId === academicYearId
-  ) ?? normalizePhotoList(payload)[0]
-
-  return typeof photo?.photoUrl === "string" && photo.photoUrl.trim()
-    ? photo.photoUrl.trim()
-    : null
+  onUploaded?: (envoi: PhotoEnvoyee) => void
 }
 
 export function PromotionPhotoModal({
   open,
   onOpenChange,
   studentId,
-  userId,
   studentName,
   studentCode,
   academicYearId,
-  academicYearName,
+  academicYearLabel,
   currentPhotoUrl,
   onUploaded,
 }: PromotionPhotoModalProps) {
   const { toast } = useToast()
   const fileRef = useRef<HTMLInputElement | null>(null)
   const previewObjectUrlRef = useRef<string | null>(null)
+  // Un seul envoi à la fois, même sur un double clic plus rapide que le rendu.
+  const envoiEnCoursRef = useRef(false)
   const [file, setFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [erreur, setErreur] = useState<string | null>(null)
+
+  const libelles = libellesFenetre(academicYearLabel, Boolean(normalizeUploadUrl(currentPhotoUrl)))
 
   useEffect(() => {
     return () => {
@@ -134,10 +83,11 @@ export function PromotionPhotoModal({
     if (fileRef.current) fileRef.current.value = ""
     setFile(null)
     setPreviewUrl(null)
-    setSubmitting(false)
+    setErreur(null)
   }
 
   function handleDialogOpenChange(nextOpen: boolean) {
+    if (!nextOpen && envoiEnCoursRef.current) return // pas de fermeture pendant l'envoi
     if (!nextOpen) resetForm()
     onOpenChange(nextOpen)
   }
@@ -145,101 +95,44 @@ export function PromotionPhotoModal({
   function handlePick(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
     if (!f) return
-    if (!ALLOWED.includes(f.type)) {
-      toast({
-        title: "Format non supporté",
-        description: "Acceptés : JPG, PNG, WEBP.",
-        variant: "destructive",
-      })
-      e.target.value = ""
-      return
-    }
-    if (f.size > MAX_BYTES) {
-      toast({
-        title: "Fichier trop volumineux",
-        description: "Maximum 5 Mo.",
-        variant: "destructive",
-      })
+    const refus = refusLocal(f)
+    if (refus) {
+      setErreur(refus)
       e.target.value = ""
       return
     }
     if (previewObjectUrlRef.current) URL.revokeObjectURL(previewObjectUrlRef.current)
     const objectUrl = URL.createObjectURL(f)
     previewObjectUrlRef.current = objectUrl
+    setErreur(null)
     setFile(f)
     setPreviewUrl(objectUrl)
   }
 
   async function handleSubmit() {
-    if (!file) return
+    if (!file || envoiEnCoursRef.current) return
+    envoiEnCoursRef.current = true
     setSubmitting(true)
+    setErreur(null)
     try {
-      const form = new FormData()
-      form.append("photo", file)
-      form.append("studentId", studentId)
-      form.append("academicYearId", academicYearId)
-
-      const res = await fetch("/api/promotion-photos/upload", {
-        method: "POST",
-        credentials: "include",
-        body: form,
-      })
-      const data: unknown = await res.json().catch(() => null)
-      if (!res.ok) {
-        const message =
-          data && typeof data === "object" && "message" in data && typeof data.message === "string"
-            ? data.message
-            : `Échec de l'envoi (HTTP ${res.status})`
-        throw new Error(message)
+      const issue = await envoyerPhotoDAnnee({ fichier: file, studentId, academicYearId })
+      if (!issue.ok) {
+        // Refus ou session expirée : la fenêtre reste ouverte, le fichier choisi est gardé.
+        setErreur(issue.message)
+        return
       }
-
-      // Le backend documenté renvoie { photo: { photoUrl } }, mais certaines
-      // versions renvoient directement la photo ou une clé promotionPhoto.
-      // On accepte les trois formats afin qu'un succès HTTP ne soit jamais
-      // interprété comme une photo absente dans l'interface.
-      const uploadedUrl = extractPhotoUrl(data) ?? await verifyUploadedPhoto(studentId, academicYearId)
-      if (!uploadedUrl) {
-        throw new Error(
-          "Le serveur a accepté le fichier, mais aucune URL de photo n'a été retournée ni retrouvée."
-        )
-      }
-
-      // La photo annuelle sert également de photo de profil. Sans cette
-      // synchronisation, /api/students continue de retourner profilePhoto=null
-      // et plusieurs écrans affichent encore l'avatar par défaut.
-      let profileSynced = true
-      if (userId) {
-        const profileRes = await fetch(`/api/users/update/${userId}`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profilePhoto: uploadedUrl }),
-        })
-        profileSynced = profileRes.ok
-      }
-
-      onUploaded?.(uploadedUrl)
-      toast({
-        title: "Photo enregistrée",
-        description: profileSynced
-          ? "La photo de promotion et la photo de profil ont été mises à jour."
-          : "La photo de promotion est enregistrée, mais la photo de profil n'a pas pu être synchronisée.",
-        variant: profileSynced ? "default" : "destructive",
-      })
+      onUploaded?.(issue)
+      toast({ title: messageSucces(issue.geste, academicYearLabel), description: studentName })
+      envoiEnCoursRef.current = false
       handleDialogOpenChange(false)
-    } catch (err) {
-      toast({
-        title: "Erreur",
-        description: toMessage(err),
-        variant: "destructive",
-      })
     } finally {
+      envoiEnCoursRef.current = false
       setSubmitting(false)
     }
   }
 
-  // Local previews (object URLs) are passed through; saved URLs may be
-  // legacy absolute paths and need normalization for the rewrite to kick in.
+  // Aperçu local (adresse blob:) tel quel ; une adresse enregistrée peut être
+  // une ancienne adresse absolue, normalisée pour la réécriture /uploads.
   const displayedUrl = previewUrl ?? normalizeUploadUrl(currentPhotoUrl) ?? null
 
   return (
@@ -247,12 +140,11 @@ export function PromotionPhotoModal({
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <CameraIcon className="h-5 w-5 text-[#2C4A6E]" />
-            Photo de promotion
+            <CameraIcon className="h-5 w-5 text-primary" aria-hidden="true" />
+            {libelles.titre}
           </DialogTitle>
           <DialogDescription>
             {studentName} <code className="ml-1 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">{studentCode}</code>
-            <span className="ml-2 text-xs">— année {academicYearName}</span>
           </DialogDescription>
         </DialogHeader>
 
@@ -267,13 +159,15 @@ export function PromotionPhotoModal({
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={displayedUrl}
-                alt={`Photo de promotion de ${studentName}`}
+                alt={previewUrl
+                  ? `Aperçu de la nouvelle photo ${academicYearLabel} de ${studentName}`
+                  : `Photo ${academicYearLabel} de ${studentName}`}
                 className="h-full w-full object-cover"
               />
             ) : (
               <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                <ImageIcon className="h-10 w-10 opacity-60" />
-                <p className="text-xs">Aucune photo pour cette année</p>
+                <ImageIcon className="h-10 w-10 opacity-60" aria-hidden="true" />
+                <p className="text-xs">Aucune photo pour {academicYearLabel}</p>
               </div>
             )}
             {previewUrl && (
@@ -283,32 +177,54 @@ export function PromotionPhotoModal({
             )}
           </div>
 
+          {libelles.avertissement && (
+            <p
+              id="promotion-photo-avertissement"
+              className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-soft px-3 py-2 text-xs text-warning-ink"
+            >
+              <AlertTriangleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{libelles.avertissement}</span>
+            </p>
+          )}
+
           <div className="space-y-2">
             <Label htmlFor="promotion-photo-file" className="text-sm font-medium">
-              {currentPhotoUrl ? "Remplacer la photo" : "Choisir une photo"}
+              {libelles.geste === "CORRECTION" ? `Nouvelle photo ${academicYearLabel}` : `Photo ${academicYearLabel}`}
             </Label>
             <input
               ref={fileRef}
               id="promotion-photo-file"
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept={PHOTO_FORMATS.join(",")}
               onChange={handlePick}
-              className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-[#2C4A6E] file:px-3 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-[#1F3856] file:cursor-pointer"
+              disabled={submitting}
+              aria-describedby="promotion-photo-consigne"
+              aria-invalid={erreur ? true : undefined}
+              className="block w-full text-sm text-muted-foreground file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary-foreground hover:file:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
-            <p className="text-2xs text-muted-foreground">
-              JPG, PNG ou WEBP &middot; 5 Mo max
+            <p id="promotion-photo-consigne" className="text-2xs text-muted-foreground">
+              {PHOTO_CONSIGNE}
             </p>
           </div>
 
           {file && (
             <div className="flex items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
-              <UserIcon className="h-3.5 w-3.5 text-muted-foreground" />
+              <UserIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               <span className="font-medium text-foreground">{file.name}</span>
               <span className="text-muted-foreground">
                 ({(file.size / 1024).toFixed(0)} Ko)
               </span>
             </div>
           )}
+
+          {/* Région toujours présente : un lecteur d'écran annonce l'erreur dès qu'elle s'y écrit. */}
+          <div role="alert" aria-live="assertive">
+            {erreur && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                {erreur}
+              </p>
+            )}
+          </div>
         </div>
 
         <DialogFooter>
@@ -318,14 +234,14 @@ export function PromotionPhotoModal({
           <Button
             onClick={handleSubmit}
             disabled={!file || submitting}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            aria-describedby={libelles.avertissement ? "promotion-photo-avertissement" : undefined}
           >
             {submitting ? (
-              "Envoi..."
+              <span role="status">Envoi…</span>
             ) : (
               <>
-                <UploadIcon className="mr-2 h-4 w-4" />
-                Enregistrer
+                <UploadIcon className="mr-2 h-4 w-4" aria-hidden="true" />
+                {libelles.bouton}
               </>
             )}
           </Button>

@@ -25,7 +25,6 @@ import {
   type ApiClassSubjectRow,
   type ApiExclusionRow,
   type ApiGradeRow,
-  type ApiPromotionPhotoRow,
   type ApiStepRow,
   type ApiYearRow,
   type ReleveCell,
@@ -525,20 +524,4 @@ export function formatYearRange(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) return TIRET
   const m = value.match(/(\d{4})\s*[-–—/]\s*(\d{4})/)
   return m ? `${m[1]} - ${m[2]}` : value.trim()
-}
-
-const nonEmpty = (v: string | null | undefined): v is string => typeof v === 'string' && v.trim() !== ''
-
-/**
- * G8 — photo de promotion de L'ANNÉE du relevé, sinon photo de profil, sinon
- * null. Jamais la photo d'une autre année (le bulletin, lui, y retombe).
- */
-export function choosePhoto(
-  photos: ApiPromotionPhotoRow[],
-  academicYearId: string,
-  profilePhoto: string | null | undefined,
-): string | null {
-  const ofYear = photos.find((p) => p.academicYearId === academicYearId && nonEmpty(p.photoUrl))
-  if (ofYear && nonEmpty(ofYear.photoUrl)) return ofYear.photoUrl
-  return nonEmpty(profilePhoto) ? profilePhoto : null
 }

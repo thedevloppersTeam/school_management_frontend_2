@@ -70,6 +70,13 @@ import { EditStudentModal } from "@/components/school/edit-student-modal"
 import { enregistrerProfil, lireProfilEleve } from "@/lib/api/students"
 import type { CorpsModificationProfil, ProfilEdition } from "@/lib/students/profil"
 import { PromotionPhotoModal } from "@/components/school/promotion-photo-modal"
+import { lireRenouvellements, type Renouvellements } from "@/lib/photos/lecture"
+import {
+  correspondAuFiltre,
+  optionsFiltrePhoto,
+  texteBadgeRenouvellement,
+  type FiltrePhoto,
+} from "@/lib/photos/renouvellement"
 import { normalizeUploadUrl } from "@/lib/upload-url"
 import { StatCard } from "@/components/school/stat-card"
 import { type AcademicYear } from "@/lib/api/dashboard"
@@ -93,7 +100,14 @@ interface StudentRow {
   firstname:     string
   lastname:      string
   profilePhoto?: string
+  /** Photo de l'année active (année courante). */
   promotionPhotoUrl?: string | null
+  /**
+   * L'élève a une inscription dans l'année active, quel que soit son statut :
+   * condition de « Ajouter la photo » (le serveur refuse sinon,
+   * PHOTO_ANNEE_SANS_INSCRIPTION).
+   */
+  inscritAnneeActive?: boolean
   // Latest enrollment (any year) — may be absent if the student was never enrolled
   enrollmentId?:   string
   classSessionId?: string
@@ -217,8 +231,12 @@ export default function StudentsManagementPage() {
 
   // Désactivation
 
-  // Photo de promotion
+  // Photo de l'année active
   const [photoTarget, setPhotoTarget] = useState<StudentRow | null>(null)
+  // Renouvellement des photos (R7) : undefined = lecture en cours ; null = en
+  // échec ou illisible (le signal est alors indisponible, jamais un faux zéro).
+  const [renouvellements, setRenouvellements] = useState<Renouvellements | null | undefined>(undefined)
+  const [filtrePhoto, setFiltrePhoto] = useState<FiltrePhoto>("TOUTES")
 
   // Modification profil
   const [editingStudent, setEditingStudent]     = useState<StudentRow | null>(null)
@@ -244,6 +262,20 @@ export default function StudentsManagementPage() {
   const { activeYear: contextYear, loading: yearLoading } = useAcademicYearContext()
 
   // ── Chargement ───────────────────────────────────────────────────────────────
+  // Signal de renouvellement : lu à part, jamais bloquant. Son échec laisse
+  // l'écran entier utilisable.
+  const chargerRenouvellements = useCallback(async () => {
+    try {
+      const index = lireRenouvellements(await apiFetch<unknown>("/api/promotion-photos/renouvellements", { cache: "no-store" }))
+      setRenouvellements(index)
+      if (!index) setFiltrePhoto("TOUTES")
+    } catch (error) {
+      console.error("[all-students] photo renewals load failed:", error)
+      setRenouvellements(null)
+      setFiltrePhoto("TOUTES")
+    }
+  }, [])
+
   const loadStudents = useCallback(async () => {
     setLoading(true)
     setNoCurrentYear(false)
@@ -347,6 +379,14 @@ export default function StudentsManagementPage() {
         if (enDouble.length > 0) conflitsParEleve.set(studentId, enDouble.join(", "))
       }
 
+      // Inscription dans l'année active, tous statuts (TRANSFERRED compris) :
+      // le serveur accepte l'ajout pour toute année où l'élève a une inscription.
+      const inscritsAnneeActive = new Set(
+        yearData
+          ? allEnrollments.filter((e) => e.classSession?.academicYear?.id === yearData.id).map((e) => e.studentId)
+          : []
+      )
+
       const latestByStudent = new Map<string, typeof allEnrollments[number]>()
       for (const enr of enrollmentsRetenues) {
         const prev = latestByStudent.get(enr.studentId)
@@ -379,6 +419,7 @@ export default function StudentsManagementPage() {
           lastname: s.user?.lastname || "",
           profilePhoto: s.user?.profilePhoto,
           promotionPhotoUrl: photoByStudent.get(s.id) ?? null,
+          inscritAnneeActive: inscritsAnneeActive.has(s.id),
           enrollmentId: latest?.id,
           classSessionId: latest?.classSessionId,
           className,
@@ -414,6 +455,7 @@ export default function StudentsManagementPage() {
   // L'appel part d'une micro-tâche, pas du corps de l'effet
   // (react-hooks/set-state-in-effect) ; `loadStudents` est inchangée.
   useEffect(() => { if (!yearLoading) void Promise.resolve().then(loadStudents) }, [loadStudents, yearLoading])
+  useEffect(() => { if (!yearLoading) void Promise.resolve().then(chargerRenouvellements) }, [chargerRenouvellements, yearLoading])
 
   // ── KPIs ─────────────────────────────────────────────────────────────────────
   const totalStudents       = students.length
@@ -428,6 +470,7 @@ export default function StudentsManagementPage() {
   const displayed = useMemo(() => {
     // D-22 : par défaut, tout le monde, élèves partis compris.
     let result = students.filter(s => matchesPresence(s.status, presence))
+    result = result.filter(s => correspondAuFiltre(s.studentId, filtrePhoto, renouvellements))
 
     if (searchQuery) {
       const q = searchQuery.toLowerCase()
@@ -460,7 +503,7 @@ export default function StudentsManagementPage() {
       })
     }
     return result
-  }, [students, presence, searchQuery, selectedClass, selectedSalle, sortCol, sortDir])
+  }, [students, presence, filtrePhoto, renouvellements, searchQuery, selectedClass, selectedSalle, sortCol, sortDir])
 
   const totalPages        = Math.ceil(displayed.length / itemsPerPage)
   const paginated         = displayed.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
@@ -788,6 +831,19 @@ export default function StudentsManagementPage() {
             </SelectContent>
           </Select>
 
+          <Select value={filtrePhoto} onValueChange={v => { setFiltrePhoto(v as FiltrePhoto); setCurrentPage(1) }}>
+            <SelectTrigger className="w-full sm:w-[200px]" aria-label="Filtrer par photo">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {optionsFiltrePhoto(students.length, renouvellements).map(o => (
+                <SelectItem key={o.valeur} value={o.valeur} disabled={o.indisponible}>
+                  {o.libelle}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
           <Select value={presence} onValueChange={v => { setPresence(v as PresenceFilter); setCurrentPage(1) }}>
             <SelectTrigger className="w-full sm:w-[160px]" aria-label="Filtrer par présence">
               <SelectValue />
@@ -893,6 +949,7 @@ export default function StudentsManagementPage() {
                   const nisuInvalid = !!student.nisu && !isNisuValid(student.nisu)
                   const isActive = student.status === 'ACTIVE'
                   const avatarSrc = normalizeUploadUrl(student.promotionPhotoUrl ?? student.profilePhoto)
+                  const badgePhoto = texteBadgeRenouvellement(renouvellements?.parEleve.get(student.studentId))
 
                   return (
                     <TableRow
@@ -948,6 +1005,16 @@ export default function StudentsManagementPage() {
                         <div className="flex flex-col">
                           <span className="font-medium text-foreground">{student.lastname}</span>
                           <span className="text-xs text-muted-foreground">{student.firstname}</span>
+                          {badgePhoto && (
+                            <Badge
+                              variant="outline"
+                              className="mt-0.5 w-fit border-warning-border bg-warning-soft text-2xs font-medium text-warning-ink"
+                              title={badgePhoto.accessible}
+                            >
+                              <span aria-hidden="true">{badgePhoto.visible}</span>
+                              <span className="sr-only">{badgePhoto.accessible}</span>
+                            </Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell>
@@ -1013,10 +1080,14 @@ export default function StudentsManagementPage() {
                               </Link>
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
-                            {year && (
+                            {/* R5 : « Corriger » dès qu'une photo de l'année existe ;
+                                « Ajouter » seulement avec une inscription dans l'année. */}
+                            {year && (student.promotionPhotoUrl || student.inscritAnneeActive) && (
                               <DropdownMenuItem onClick={() => setPhotoTarget(student)}>
                                 <CameraIcon className="mr-2 h-4 w-4" />
-                                {student.promotionPhotoUrl ? "Modifier la photo" : "Ajouter une photo"}
+                                {student.promotionPhotoUrl
+                                  ? `Corriger la photo ${year.yearString}`
+                                  : `Ajouter la photo ${year.yearString}`}
                               </DropdownMenuItem>
                             )}
                             <DropdownMenuItem onClick={() => { void openEditStudent(student) }}>
@@ -1202,20 +1273,25 @@ export default function StudentsManagementPage() {
           open={!!photoTarget}
           onOpenChange={(o) => !o && setPhotoTarget(null)}
           studentId={photoTarget.studentId}
-          userId={photoTarget.userId}
           studentName={`${photoTarget.firstname} ${photoTarget.lastname}`.trim()}
           studentCode={photoTarget.studentCode}
           academicYearId={year.id}
-          academicYearName={year.name}
+          academicYearLabel={year.yearString}
           currentPhotoUrl={photoTarget.promotionPhotoUrl ?? null}
-          onUploaded={(url) => {
+          onUploaded={(envoi) => {
+            // R3 : l'avatar suit la photo de profil RENDUE par le serveur.
             setStudents((prev) =>
               prev.map((s) =>
                 s.studentId === photoTarget.studentId
-                  ? { ...s, promotionPhotoUrl: url, profilePhoto: url }
+                  ? {
+                      ...s,
+                      promotionPhotoUrl: envoi.academicYearId === year.id ? envoi.photoUrl : s.promotionPhotoUrl,
+                      profilePhoto: envoi.photoDeProfil ?? s.profilePhoto,
+                    }
                   : s
               )
             )
+            void chargerRenouvellements()
           }}
         />
       )}

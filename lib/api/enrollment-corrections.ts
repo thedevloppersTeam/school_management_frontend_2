@@ -241,6 +241,11 @@ export type StudentAuditAction =
   | 'CALENDAR_ENTRY_DELETED'
   // Modification du profil d'un élève (lot serveur « profil élève », D-95).
   | 'STUDENT_PROFILE_UPDATED'
+  // Photo d'une année scolaire (chantier 3, lot A, D-105). L'année est celle
+  // de la ligne (academicYear) ; details : { academicYearId, photoId,
+  // ancienneDate? } (ancienneDate pour une correction seulement).
+  | 'STUDENT_PHOTO_ADDED'
+  | 'STUDENT_PHOTO_CORRECTED'
 
 /** Libellés d'affichage. Seule ASSIGNMENT_CORRECTED est écrite à ce jour. */
 export const AUDIT_ACTION_LABELS: Record<StudentAuditAction, string> = {
@@ -264,6 +269,8 @@ export const AUDIT_ACTION_LABELS: Record<StudentAuditAction, string> = {
   CALENDAR_ENTRY_UPDATED:        'Entrée du calendrier modifiée',
   CALENDAR_ENTRY_DELETED:        'Entrée du calendrier supprimée',
   STUDENT_PROFILE_UPDATED:       "Profil de l'élève modifié",
+  STUDENT_PHOTO_ADDED:           "Photo de l'année ajoutée",
+  STUDENT_PHOTO_CORRECTED:       "Photo de l'année corrigée",
 }
 
 /**
@@ -278,6 +285,8 @@ export interface AssignmentCorrectedDetails {
   gradesDeleted?:   GradeToDelete[]
   exclusionsMoved?: number
   bulletinsNoLongerReproducible?: Array<{ stepName: string; version: number }>
+  /** STUDENT_PHOTO_CORRECTED : date d'envoi de la photo remplacée (ISO 8601). */
+  ancienneDate?:    string
 }
 
 export interface StudentAuditLogRow {

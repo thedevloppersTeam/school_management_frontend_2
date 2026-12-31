@@ -59,7 +59,8 @@ interface Scenario {
   trackId: string | null
   /** Statut HTTP à renvoyer, par nom de route. */
   status: Record<string, number>
-  photos: Array<{ academicYearId: string; photoUrl: string }>
+  /** Photo du document rendue par le serveur (lot A) ; null : aucune photo. */
+  photoDuDocument: { academicYearId: string; photoUrl: string; provenance: 'ANNEE' | 'AVANT' | 'APRES' } | null
   profilePhoto: string | null
   letter: string
   /** Réponse de /api/school-info quand elle n'est pas forcée en erreur. */
@@ -72,7 +73,7 @@ interface Scenario {
 let sc: Scenario
 function reset(over: Partial<Scenario> = {}) {
   sc = {
-    trackId: 'filiere-smp', status: {}, photos: [], profilePhoto: null, letter: 'A',
+    trackId: 'filiere-smp', status: {}, photoDuDocument: null, profilePhoto: null, letter: 'A',
     ecole: { name: 'École fictive', address: 'Adresse fictive', phone: '0000-0000', email: 'contact@exemple.test' },
     mutate: {},
     raw: {},
@@ -115,7 +116,11 @@ const ROUTES: Array<[string, RegExp, (m: RegExpMatchArray) => unknown]> = [
     if (m[2] === 'st3') return { retards: 4, absences: 1, devoirsManques: null, leconsNonSues: null, respectUniforme: null }
     return { __status: 404 }
   }],
-  ['photos', /^\/api\/promotion-photos\?studentId=(.+)$/, () => sc.photos],
+  ['photos', /^\/api\/promotion-photos\/eleves\/([^/?]+)\?academicYearId=(.+)$/, (m) => ({
+    studentId: m[1], annees: [], photoDeProfil: null,
+    renouvellement: { etat: 'SANS_ANNEE_COURANTE', derniereAnnee: null, anneeCourante: null },
+    photoDuDocument: sc.photoDuDocument,
+  })],
   ['ecole', /^\/api\/school-info$/, () => sc.ecole],
 ]
 
@@ -197,16 +202,27 @@ async function main() {
   check('T9 devoirs : champs vides → « - »', disc.lines[2].average.text, '-')
   check('T9 uniforme : moyenne', disc.lines[4].average.text, '7.50')
 
-  // T22, T23 — photo et niveau
-  check('T22 photo d’une autre année seulement, pas de profil : null', d.identity.photoUrl, 'null')
+  // T22, T23 — photo et niveau. T22 suit la décision d'Edy du 2026-12-28 (chantier 3,
+  // lot B), qui remplace G8 : la photo est `photoDuDocument` du serveur pour l'année du
+  // relevé (son année, sinon la plus récente d'avant, sinon la plus proche d'après),
+  // sinon la photo de profil, sinon aucune. Le frontend ne choisit plus l'année.
+  check('T22 aucune photo, pas de profil : null', d.identity.photoUrl, 'null')
+  check('T22 lecture demandée avec l’année du relevé',
+    appels.some((u) => u === `/api/promotion-photos/eleves/${STUDENT}?academicYearId=${YEAR}`), true)
   check('T23 niveau sans la salle', d.identity.niveau, 'NS9')
 
-  reset({ photos: [{ academicYearId: YEAR, photoUrl: '/promo.jpg' }], profilePhoto: '/profil.jpg' })
-  check('T22 photo de promotion de l’année : prise', (await run()).data?.identity.photoUrl, '/promo.jpg')
-  reset({ photos: [{ academicYearId: 'autre-annee', photoUrl: '/autre.jpg' }], profilePhoto: '/profil.jpg' })
-  check('T22 photo d’une autre année : profil', (await run()).data?.identity.photoUrl, '/profil.jpg')
-  reset({ photos: [{ academicYearId: 'autre-annee', photoUrl: '/autre.jpg' }] })
-  check('T22 photo d’une autre année, sans profil : null', (await run()).data?.identity.photoUrl, 'null')
+  reset({ photoDuDocument: { academicYearId: YEAR, photoUrl: '/promo.jpg', provenance: 'ANNEE' }, profilePhoto: '/profil.jpg' })
+  check('T22 photo de l’année : prise', (await run()).data?.identity.photoUrl, '/promo.jpg')
+  reset({ photoDuDocument: { academicYearId: 'autre-annee', photoUrl: '/avant.jpg', provenance: 'AVANT' }, profilePhoto: '/profil.jpg' })
+  check('T22 année sans photo : la plus récente d’avant, pas le profil', (await run()).data?.identity.photoUrl, '/avant.jpg')
+  reset({ photoDuDocument: { academicYearId: 'autre-annee', photoUrl: '/apres.jpg', provenance: 'APRES' } })
+  check('T22 aucune photo d’avant : la plus proche d’après', (await run()).data?.identity.photoUrl, '/apres.jpg')
+  reset({ photoDuDocument: null, profilePhoto: '/profil.jpg' })
+  check('T22 aucune photo d’année : profil', (await run()).data?.identity.photoUrl, '/profil.jpg')
+  reset({ mutate: { photos: (b) => ({ ...b, photoDuDocument: undefined }) } })
+  check('T22 réponse sans photoDuDocument : refus « indisponible »', reason(await run()), 'indisponible')
+  reset({ mutate: { photos: () => ({ message: 'forme inattendue' }) } })
+  check('T22 réponse illisible : refus « indisponible »', reason(await run()), 'indisponible')
 
   reset({ letter: 'AB' })
   r = await run()
