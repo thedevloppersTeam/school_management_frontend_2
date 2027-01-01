@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { AlertTriangleIcon, CheckCircle2Icon, ExternalLinkIcon } from "lucide-react"
+import type { StatutAvancement } from "@/lib/classes/avancement"
 
 /**
  * close-period-modal.tsx — VERSION FINALE (Groupe B)
@@ -41,7 +42,7 @@ interface ClassroomGradeStatus {
   totalGrades:         number
   studentsWithoutNisu: number  // WF-002 : comptage des NISU invalides (DR-001)
   unmappedSubjects:    number  // WF-002 : matières sans rubrique (DR-003)
-  status:              'complete' | 'incomplete' | 'not-started'
+  status:              StatutAvancement
 }
 
 interface ClosePeriodModalProps {
@@ -85,7 +86,7 @@ export function ClosePeriodModal({
 
   // Synthèse quantifiée (WF-002)
   const incompleteCount = classroomStatuses.filter(
-    c => c.status === 'incomplete' || c.status === 'not-started'
+    c => c.status === 'in-progress' || c.status === 'not-started'
   ).length
   const completeCount = classroomStatuses.filter(c => c.status === 'complete').length
   const missingGradesTotal = classroomStatuses.reduce(
@@ -99,8 +100,10 @@ export function ClosePeriodModal({
   )
 
   // Prêt-à-clôturer = pas de notes manquantes ET pas de NISU invalides ET pas de matières non mappées
+  // ET au moins une salle lue : une liste vide (lecture en échec) n'est jamais « prête ».
+  const aucuneSalle = classroomStatuses.length === 0
   const isComplete =
-    incompleteCount === 0 && missingNisuTotal === 0 && unmappedSubjectsTotal === 0
+    !aucuneSalle && incompleteCount === 0 && missingNisuTotal === 0 && unmappedSubjectsTotal === 0
 
   // Confirmation typed-name (TOUJOURS pour une clôture)
   const typedMatches = typedName.trim() === periodName.trim()
@@ -181,7 +184,10 @@ export function ClosePeriodModal({
                         <CheckCircle2Icon className="mr-1 h-3 w-3" /> Complet
                       </Badge>
                     )}
-                    {cr.status === 'incomplete' && (
+                    {cr.status === 'not-applicable' && (
+                      <Badge variant="outline" className="text-muted-foreground">Aucun élève</Badge>
+                    )}
+                    {cr.status === 'in-progress' && (
                       <Badge className="bg-warning-soft text-warning-ink hover:bg-warning-soft">
                         Incomplet
                       </Badge>
@@ -193,7 +199,7 @@ export function ClosePeriodModal({
                     )}
                   </td>
                   <td className="px-4 py-2 text-right">
-                    {cr.status !== 'complete' && cr.sessionId && (
+                    {cr.status !== 'complete' && cr.status !== 'not-applicable' && cr.sessionId && (
                       <Link
                         href={`/admin/academic-year/${yearId}/grades?sessionId=${cr.sessionId}`}
                         className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
@@ -209,12 +215,17 @@ export function ClosePeriodModal({
         </div>
 
         {/* Warnings détaillés */}
-        {!isComplete && (
+        {!isComplete && !loading && (
           <Alert className="mt-4 border-warning-border bg-warning-soft text-warning-ink">
             <AlertTriangleIcon className="h-4 w-4" />
             <AlertTitle>Données incomplètes</AlertTitle>
             <AlertDescription className="space-y-2 mt-2">
               <ul className="list-disc pl-5 space-y-1 text-sm">
+                {aucuneSalle && (
+                  <li>
+                    <strong>Aucune salle n&apos;a été lue.</strong> Rechargez la page avant de clôturer.
+                  </li>
+                )}
                 {incompleteCount > 0 && (
                   <li>
                     <strong>{incompleteCount}</strong> classe{incompleteCount > 1 ? 's ont' : ' a'} des notes manquantes
@@ -235,8 +246,8 @@ export function ClosePeriodModal({
                 )}
               </ul>
               <p className="text-xs italic pt-2">
-                Règle actuelle : les élèves sans note dans une matière seront exclus
-                du calcul pour cette matière. Cette règle doit être validée par la direction.
+                Sur le bulletin, une note manquante compte 0 et son barème reste compté.
+                Ce n&apos;est pas la même chose qu&apos;une dispense.
               </p>
               <label className="flex items-start gap-2 cursor-pointer pt-2">
                 <Checkbox
@@ -253,7 +264,7 @@ export function ClosePeriodModal({
           </Alert>
         )}
 
-        {isComplete && (
+        {isComplete && !loading && (
           <Alert className="mt-4 border-success-border bg-success-soft text-success-ink">
             <CheckCircle2Icon className="h-4 w-4" />
             <AlertTitle>Prêt à clôturer</AlertTitle>

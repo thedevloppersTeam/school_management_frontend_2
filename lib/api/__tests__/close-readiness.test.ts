@@ -1,104 +1,76 @@
 /**
- * Contrôle de clôture d'étape (computeClassroomStatuses) : une affectation que
- * le serveur déclare non saisissable (`accepteNotes === false`) n'est pas une
- * note attendue. Le fetch est simulé ; données fictives.
+ * Fenêtre de clôture et avancement de la saisie : les chiffres sont ceux du
+ * serveur, une panne n'est jamais un zéro. Fetch simulé, données fictives.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { computeClassroomStatuses } from '@/lib/api/close-readiness'
+import { fetchAvancementSaisie, pourcentageSaisi } from '@/lib/api/avancement-saisie'
 
 const realFetch = globalThis.fetch
+const AV = '/api/avancements-saisie?academicYearId=an-1&stepId=st-1'
 let routes: Record<string, unknown> = {}
-let urls: string[] = []
 
 beforeEach(() => {
-  urls = []
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
-    urls.push(url)
-    if (!(url in routes)) return new Response('{}', { status: 404 })
-    return new Response(JSON.stringify(routes[url]), { status: 200, headers: { 'content-type': 'application/json' } })
+    const corps = routes[url]
+    return new Response(JSON.stringify(corps ?? { message: 'panne' }), {
+      status: corps === undefined ? 500 : 200,
+      headers: { 'content-type': 'application/json' },
+    })
   }) as typeof fetch
-})
-afterEach(() => {
-  globalThis.fetch = realFetch
-  routes = {}
-})
-
-const SESSION = 'sess-1'
-const STEP = 'step-1'
-const subject = (id: string, extra: Record<string, unknown> = {}) => ({
-  id, classSessionId: SESSION, subjectId: `sub-${id}`, coefficient: 1,
-  subject: { id: `sub-${id}`, name: `Matière ${id}`, code: id, rubric: 'R1' },
-  ...extra,
-})
-const enrollment = (id: string) => ({ id, status: 'ACTIVE', student: { nisu: null } })
-const grade = (enrollmentId: string, classSubjectId: string) => ({
-  id: `g-${enrollmentId}-${classSubjectId}`, enrollmentId, classSubjectId, sectionId: null, stepId: STEP, studentScore: 5,
-})
-
-function setup(subjects: unknown[], grades: Record<string, unknown[]>) {
-  routes[`/api/class-subjects?classSessionId=${SESSION}`] = subjects
-  routes[`/api/enrollments?classSessionId=${SESSION}`] = [enrollment('e1'), enrollment('e2')]
-  for (const [csId, list] of Object.entries(grades)) {
-    routes[`/api/grades/class-subject/${csId}/step/${STEP}`] = list
+  routes = {
+    [AV]: { salles: [
+      { classSessionId: 's-1', eleves: 2, attendues: 4, saisies: 3, statut: 'EN_COURS' },
+      { classSessionId: 's-2', eleves: 0, attendues: 0, saisies: 0, statut: 'SANS_OBJET' },
+    ] },
+    '/api/class-subjects?classSessionId=s-1': [{ id: 'a', subject: { rubric: { code: 'R1' } } }, { id: 'b', subject: { rubric: null } }],
+    '/api/enrollments?classSessionId=s-1': [
+      { id: 'e1', status: 'ACTIVE', student: { nisu: null } },
+      { id: 'e2', status: 'ACTIVE', student: { nisu: 'mal-forme' } },
+      { id: 'e3', status: 'DROPPED', student: { nisu: 'mal-forme' } },
+    ],
+    '/api/class-subjects?classSessionId=s-2': [],
+    '/api/enrollments?classSessionId=s-2': [],
   }
-}
+})
+afterEach(() => { globalThis.fetch = realFetch })
 
-const run = async () => {
-  const [s] = await computeClassroomStatuses([{ id: SESSION, name: 'NS1 A', levelId: 'lvl' }], [{ id: 'lvl', name: 'NS1' }], STEP)
-  return s
-}
+const salles = [{ id: 's-2', name: 'B', levelId: 'n' }, { id: 's-1', name: 'A', levelId: 'n' }]
+const lire = () => computeClassroomStatuses(salles, [{ id: 'n', name: 'NS1' }], 'an-1', 'st-1')
 
-describe('close-readiness — matière non saisissable', () => {
-  it("une matière fermée ne produit aucune note manquante : la salle est complète", async () => {
-    setup(
-      [subject('cs-a'), subject('cs-filiere', { accepteNotes: false })],
-      { 'cs-a': [grade('e1', 'cs-a'), grade('e2', 'cs-a')] },
-    )
-    const s = await run()
-    expect(s.totalGrades).toBe(2)
-    expect(s.gradesEntered).toBe(2)
-    expect(s.status).toBe('complete')
-    expect(urls.some(u => u.includes('/cs-filiere/'))).toBe(false)
+describe('computeClassroomStatuses', () => {
+  it('reprend les chiffres et le statut du serveur, et compte NISU et rubriques', async () => {
+    const [a, b] = await lire()
+    expect(a).toEqual({
+      className: 'NS1', classroomName: 'A', sessionId: 's-1', gradesEntered: 3, totalGrades: 4,
+      studentsWithoutNisu: 1, unmappedSubjects: 1, status: 'in-progress',
+    })
+    expect(b).toMatchObject({ classroomName: 'B', status: 'not-applicable', totalGrades: 0 })
   })
 
-  it("les notes existantes d'une matière fermée ne gonflent pas le compte des saisies", async () => {
-    setup(
-      [subject('cs-a'), subject('cs-filiere', { accepteNotes: false })],
-      {
-        'cs-a': [grade('e1', 'cs-a')],
-        'cs-filiere': [grade('e1', 'cs-filiere'), grade('e2', 'cs-filiere')],
-      },
-    )
-    const s = await run()
-    expect(s.totalGrades).toBe(2)
-    expect(s.gradesEntered).toBe(1)
-    expect(s.status).toBe('incomplete')
-  })
+  it.each([AV, '/api/enrollments?classSessionId=s-1', '/api/class-subjects?classSessionId=s-1'])(
+    'une lecture en échec lève une erreur : %s', async (url) => {
+      delete routes[url]
+      await expect(lire()).rejects.toThrow()
+    })
 
-  it('une matière au champ absent reste attendue', async () => {
-    setup(
-      [subject('cs-a'), subject('cs-b')],
-      { 'cs-a': [grade('e1', 'cs-a'), grade('e2', 'cs-a')], 'cs-b': [] },
-    )
-    const s = await run()
-    expect(s.totalGrades).toBe(4)
-    expect(s.gradesEntered).toBe(2)
-    expect(s.status).toBe('incomplete')
+  it('une salle absente de la réponse lève une erreur', async () => {
+    routes[AV] = { salles: [] }
+    await expect(lire()).rejects.toThrow("n'a pas pu être lu")
   })
+})
 
-  it('accepteNotes à true reste attendue', async () => {
-    setup([subject('cs-a', { accepteNotes: true })], { 'cs-a': [] })
-    const s = await run()
-    expect(s.totalGrades).toBe(2)
-    expect(s.status).toBe('not-started')
+describe('avancement de la saisie', () => {
+  it('statut inconnu : erreur, jamais deviné', async () => {
+    routes[AV] = { salles: [{ classSessionId: 's-1', attendues: 1, saisies: 1, statut: 'AUTRE' }] }
+    await expect(fetchAvancementSaisie('an-1', 'st-1')).rejects.toThrow()
+    routes[AV] = { salles: [{ classSessionId: 's-1', attendues: 1, statut: 'EN_COURS' }] }
+    await expect(fetchAvancementSaisie('an-1', 'st-1')).rejects.toThrow()
   })
-
-  it("seules des matières fermées : rien d'attendu, non commencée", async () => {
-    setup([subject('cs-filiere', { accepteNotes: false })], {})
-    const s = await run()
-    expect(s.totalGrades).toBe(0)
-    expect(s.gradesEntered).toBe(0)
-    expect(s.status).toBe('not-started')
+  it('pourcentage arrondi vers le bas : 100 seulement quand tout est saisi', () => {
+    expect(pourcentageSaisi(299, 300)).toBe(99)
+    expect(pourcentageSaisi(300, 300)).toBe(100)
+    expect(pourcentageSaisi(0, 0)).toBe(0)
   })
 })
