@@ -41,6 +41,7 @@ import {
 } from "@/lib/classes/avancement"
 import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
 import { fetchClassSubjects, fetchEnrollments } from "@/lib/api/grades"
+import { accepteNotes } from "@/lib/grades/accepte-notes"
 import { cn } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -51,7 +52,7 @@ interface ClassProgress {
   levelOrder: number | null    // rang dans le cursus, pour le tri
   classTypeName: string   // la CLASSE, ex. « 1e AF »
   salleLabel: string      // la SALLE, ex. « A » — jamais une filiere
-  totalExpected: number   // enrollments × class-subjects
+  totalExpected: number   // enrollments × class-subjects saisissables
   totalEntered: number    // grades effectivement saisies
   pct: number             // 0-100
   status: 'complete' | 'in-progress' | 'not-started'
@@ -133,10 +134,14 @@ export function CPMSLProgressionTab({
         sessions.map(async (session): Promise<ClassProgress> => {
           try {
             // 1. Matières assignées + inscriptions en parallèle
-            const [classSubjects, enrollments] = await Promise.all([
+            const [affectations, enrollments] = await Promise.all([
               fetchClassSubjects(session.id),
               fetchEnrollments(session.id),
             ])
+            // Une matière que le serveur déclare non saisissable n'attend aucune
+            // note : hors du numérateur et du dénominateur, comme à la clôture
+            // (lib/api/close-readiness.ts).
+            const classSubjects = affectations.filter(cs => accepteNotes(cs))
 
             if (classSubjects.length === 0 || enrollments.length === 0) {
               return {
