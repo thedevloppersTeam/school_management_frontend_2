@@ -115,6 +115,8 @@ const CODE_MESSAGES: Record<string, string> = {
     "Un élève a déjà une note dans cette sous-matière : rien n'a été changé. Effacez ces notes si elle n'a pas été enseignée.",
   MATIERE_NOTEE_GLOBALEMENT:
     "Un élève a une note globale dans cette matière : rien n'a été changé. L'exclusion ne vaut que pour une saisie par sous-matières.",
+  AUCUN_ELEVE:
+    "Aucun élève de cette salle ne peut être noté dans cette matière à cette étape.",
   ETAPE_NON_COURANTE:
     "L'étape n'est pas en cours : rouvrez-la avant de changer les sous-matières enseignées.",
   // Une note par case (ADR-009 § 5)
