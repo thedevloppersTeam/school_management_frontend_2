@@ -64,7 +64,7 @@ describe('construireGrille', () => {
   })
 
   it.each([['DROPPED', 'parti après l’étape'], ['GRADUATED', 'diplômé']] as const)(
-    'un élève %s (%s) mieux classé garde son rang, même non affiché', (status) => {
+    'un élève %s (%s) mieux classé garde son rang, même non affiché', (status, _cas) => {
       const ok = [matiere('m', 'noted', '14')]
       const g = construireGrille(salle([resultat('A', '8', ok), resultat('P', '9', ok, { status })], '8.5'), [eleve('A')])
       expect(ligne(g, 'A').rang).toBe(2)
