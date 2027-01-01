@@ -110,6 +110,15 @@ const CODE_MESSAGES: Record<string, string> = {
     "Lot refusé, aucune note enregistrée : au moins une matière n'est pas dans la portée de l'élève.",
   LOT_FILIERE_HORS_CLASSE_EXAMEN:
     "Lot refusé, aucune note enregistrée : au moins une matière de filière ne compte pas dans cette classe.",
+  // Sous-matières non enseignées, pour toute une salle
+  SOUS_MATIERE_DEJA_NOTEE:
+    "Un élève a déjà une note dans cette sous-matière : rien n'a été changé. Effacez ces notes si elle n'a pas été enseignée.",
+  MATIERE_NOTEE_GLOBALEMENT:
+    "Un élève a une note globale dans cette matière : rien n'a été changé. L'exclusion ne vaut que pour une saisie par sous-matières.",
+  AUCUN_ELEVE:
+    "Aucun élève de cette salle ne peut être noté dans cette matière à cette étape.",
+  ETAPE_NON_COURANTE:
+    "L'étape n'est pas en cours : rouvrez-la avant de changer les sous-matières enseignées.",
   // Une note par case (ADR-009 § 5)
   CASE_MULTI_NOTES:
     "Cette case porte déjà plusieurs notes : saisie refusée, aucune note enregistrée. Supprimez les notes en trop avant de saisir à nouveau.",

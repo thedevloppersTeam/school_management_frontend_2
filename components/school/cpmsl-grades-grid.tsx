@@ -75,6 +75,7 @@ import {
   type CaseEnvoyee,
   type Contexte,
 } from "@/lib/grades/saisie-conservee"
+import { NonEnseigneesModal } from "@/components/school/non-enseignees-modal"
 import { FiliereHorsClasseHint } from "@/components/school/filiere-hors-classe-hint"
 import { MESSAGE_FILIERE_HORS_CLASSE, accepteNotes } from "@/lib/grades/accepte-notes"
 
@@ -227,6 +228,7 @@ export function CPMSLGradesGrid({
   const dispenseMatiere = dispenses.matiereEntiere
   // Incrémenté par « Réessayer » : relance la lecture des dispenses.
   const [rechargementDispenses, setRechargementDispenses] = useState(0)
+  const [nonEnseigneesOuvert, setNonEnseigneesOuvert] = useState(false)
 
   // Exclusions-editor modal state
   const [exclusionTarget, setExclusionTarget] = useState<ApiEnrollment | null>(null)
@@ -1474,7 +1476,22 @@ export function CPMSLGradesGrid({
             </Button>
           )}
           {subjectHasSections && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Pour toute la salle ; un élève seul : la roue de sa ligne. Saisie
+                  en attente : à enregistrer d'abord, l'exclusion l'écarterait. */}
+              {!isReadOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setNonEnseigneesOuvert(true)}
+                  disabled={saving || dispensesIndisponibles || hasUnsavedChanges || hasErrors}
+                  title={hasUnsavedChanges || hasErrors ? "Corrigez et enregistrez d'abord les notes saisies" : "Exclure une sous-matière non enseignée, pour toute la salle"}
+                >
+                  <SettingsIcon className="mr-2 h-4 w-4" />
+                  Sous-matières enseignées
+                </Button>
+              )}
               <span className="text-xs font-medium text-muted-foreground">Mode :</span>
               <div className="inline-flex overflow-hidden rounded-md border bg-muted/30">
                 <button
@@ -1804,6 +1821,24 @@ export function CPMSLGradesGrid({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Sous-matières non enseignées — toute la salle, cette matière, cette étape */}
+      {nonEnseigneesOuvert && selectedClassSubject && selectedStep && (
+        <NonEnseigneesModal
+          classSubjectId={selectedClassSubject.id}
+          stepId={selectedStep.id}
+          subjectName={selectedClassSubject.subject.name}
+          stepName={selectedStep.name}
+          sections={subjectSections}
+          onClose={() => setNonEnseigneesOuvert(false)}
+          onSaved={() => {
+            // Le bulletin met les dispenses en cache par (salle, étape).
+            invalidateExclusionsCache(selectedSessionId, selectedStepId)
+            setRechargementDispenses((n) => n + 1)
+            setNonEnseigneesOuvert(false)
+          }}
+        />
+      )}
 
       {/* Exclusions editor — dispense scoped par élève + matière + étape */}
       <Dialog open={!!exclusionTarget} onOpenChange={(o) => { if (!o) setExclusionTarget(null) }}>
