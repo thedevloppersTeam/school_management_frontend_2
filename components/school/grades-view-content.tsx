@@ -33,56 +33,22 @@ import { fetchClassSessions, fetchSteps, type AcademicYearStep, type ClassSessio
 import { SELECTION_VIDE, type SelectionClasseSalle } from "@/lib/classes/selection"
 import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
 import { ClasseSalleInfo } from "@/components/school/classe-salle-info"
-import { fetchClassSubjects, fetchEnrollments, effectiveMaxScore, type ApiClassSubject, type ApiEnrollment } from "@/lib/api/grades"
-import DecimalJs from "decimal.js"
+import { fetchClassSubjects, fetchEnrollments, type ApiClassSubject } from "@/lib/api/grades"
+import { fetchRoomResults, invalidateRoomResults } from "@/lib/api/results"
 import type Decimal from "decimal.js"
-import { computeStep, stepAverageOrNull, type SubjectOutput } from "@/lib/bulletin/compute"
-import { afficherMoyenne, bandePourcent, moyenneColonne, moyenneClasse } from "@/lib/bulletin/grades-view"
+import { afficherMoyenne, bandePourcent } from "@/lib/bulletin/grades-view"
 import {
-  toSubjectInputs,
-  toScopedSubjectInputs,
-  buildExclusionSet,
-  rubricIndex,
-  type ApiExclusionLike,
-  type ToSubjectInputsResult,
-} from "@/lib/bulletin/from-api"
-import { lireDispenses, MESSAGE_DISPENSES_INDISPONIBLES } from "@/lib/bulletin/exclusions-view"
+  construireGrille,
+  LIBELLE_STATUT,
+  type GrilleConsultation,
+  type StatutLigne,
+} from "@/lib/grades/consultation"
+import { toMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Rubric { id: string; code: string; name: string }
-
-interface GradeRow {
-  enrollmentId: string
-  studentId:    string
-  lastname:     string
-  firstname:    string
-  studentCode:  string
-  grades:       Record<string, number | null>
-  /**
-   * Moyenne d'etape en flottant, lue UNIQUEMENT par le calcul du rang : sa
-   * regle d'egalite (valeur exacte ou affichee) attend la MOA. Tout ce qui
-   * s'affiche part de `exact`.
-   */
-  average:      number | null
-  /** Moyenne d'etape exacte sur 10, ou null si rien d'exploitable. */
-  exact:        Decimal | null
-  /** Sortie du calcul par matiere : source des moyennes de colonne. */
-  subjectOutputs: Record<string, SubjectOutput>
-  isComplete:   boolean
-  rang:         number | null
-  /**
-   * Etat par matiere. Distingue une dispense (neutre) d'une absence de note
-   * (qui penalise). Pas encore lu par le rendu — chantier UI a venir.
-   */
-  subjectStates: Record<string, 'noted' | 'missing' | 'exempted'>
-  /**
-   * Bareme effectif par matiere, issu de SubjectOutput.denominator : il tient
-   * compte de maxScoreOverride et des sous-matieres dispensees.
-   */
-  maxScores:    Record<string, number>
-}
 
 /**
  * Mention MENFP. Était une copie locale du barème, la cinquième du dépôt ;
@@ -100,14 +66,19 @@ function getAppreciation(m: Decimal | null): string {
 // chantier W2, T6 et T9).
 
 /**
- * Portée du calcul, la même que celle du bulletin : 'common' = bulletin normal
- * (tronc commun), 'exam' = bulletin d'examen (matières de la filière de
- * l'élève). Une salle sans matière de filière n'a qu'une portée possible.
+ * Document consulté : 'common' = bulletin normal, 'exam' = bulletin d'examen
+ * (matières de la filière de l'élève). La portée demandée au serveur est celle
+ * de chaque bulletin (lib/api/bulletin.ts) : aucune pour le bulletin normal,
+ * car c'est le serveur qui retient les matières de l'étape (classes d'examen).
  */
 type PorteeBulletin = 'common' | 'exam'
 
-function porteeEffective(cs: ApiClassSubject[], choix: PorteeBulletin): PorteeBulletin {
-  return cs.some(c => c.trackId != null) ? choix : 'common'
+/** Étiquette du statut : le libellé est toujours écrit, la couleur ne porte rien seule. */
+const TON_STATUT: Record<StatutLigne, string> = {
+  COMPLET: "border-success-border bg-success-soft text-success-ink hover:bg-success-soft",
+  INCOMPLET: "border-warning-border bg-warning-soft text-warning-ink hover:bg-warning-soft",
+  NON_EVALUE: "border-border bg-muted text-muted-foreground hover:bg-muted",
+  DISPENSE_ETAPE: "border-border bg-muted text-muted-foreground hover:bg-muted",
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────────
@@ -169,12 +140,10 @@ export function GradesViewContent(props: GradesViewContentProps) {
     const step = steps.find(s => s.id === selectedStep)
     return step ? !step.isCurrent : false
   }, [steps, selectedStep])
-  const [gradeRows,   setGradeRows]   = useState<GradeRow[]>([])
+  const [grille,      setGrille]      = useState<GrilleConsultation | null>(null)
   const [loadingGrid, setLoadingGrid] = useState(false)
-  // Lecture des dispenses en échec : aucune moyenne calculée (D-04).
-  const [dispensesIndisponibles, setDispensesIndisponibles] = useState(false)
-  // DR-003 — matieres dont la rubrique est inconnue. Signalees, jamais ignorees.
-  const [unmappedSubjects, setUnmappedSubjects] = useState<ToSubjectInputsResult['unmapped']>([])
+  // Échec de lecture : message à la place de la grille, jamais un chiffre partiel.
+  const [erreurGrille, setErreurGrille] = useState<string | null>(null)
 
   // ── Chargement contexte ───────────────────────────────────────────────────
   useEffect(() => {
@@ -189,8 +158,9 @@ export function GradesViewContent(props: GradesViewContentProps) {
         ])
         if (sessionsData) setSessions(sessionsData)
         setSteps([...stepsData].sort((a, b) => a.stepNumber - b.stepNumber))
-        if (rubricsRes.ok) setRubrics(await rubricsRes.json())
-        
+        // Sans les rubriques, la grille n'aurait aucune colonne : la panne se dit.
+        if (!rubricsRes.ok) throw new Error(`subject-rubrics ${rubricsRes.status}`)
+        setRubrics(await rubricsRes.json())
       } catch {
         toast({ title: "Erreur", description: "Impossible de charger le contexte", variant: "destructive" })
       } finally {
@@ -213,143 +183,26 @@ export function GradesViewContent(props: GradesViewContentProps) {
     const perime = () => jeton !== dernierChargement.current
     // Vider AVANT de charger : rien de la salle précédente ne reste affiché.
     setLoadingGrid(true)
-    setGradeRows([])
+    setGrille(null)
     setClassSubjects([])
-    setUnmappedSubjects([])
-    setDispensesIndisponibles(false)
+    setErreurGrille(null)
     try {
-      const [cs, enr, lecture] = await Promise.all([
-        fetchClassSubjects(sessionId),
-        fetchEnrollments(sessionId),
-        // MEME source que le bulletin : une seule verite sur les dispenses.
-        // Une lecture echouee (reseau, statut non 2xx) n'est PAS « aucune
-        // dispense » : on ne calcule pas (D-04).
-        lireDispenses(async () => {
-          const r = await fetch(`/api/enrollments/excluded-sections?classSessionId=${sessionId}&stepId=${stepId}`, { credentials: 'include' })
-          if (!r.ok) throw new Error(`excluded-sections ${r.status}`)
-          return r.json() as Promise<ApiExclusionLike[]>
-        }),
-      ])
+      const [cs, eleves] = await Promise.all([fetchClassSubjects(sessionId), fetchEnrollments(sessionId)])
+      // Une salle sans matière de filière n'a qu'un bulletin possible.
+      const examen = scope === 'exam' && cs.some(c => c.trackId != null)
+      // Une note saisie juste avant doit se voir : pas de résultat gardé en cache.
+      invalidateRoomResults(sessionId)
+      const resultats = await fetchRoomResults(sessionId, stepId, examen ? 'exam' : undefined)
       if (perime()) return
-      if (!lecture.ok) {
-        setDispensesIndisponibles(true)
-        return
-      }
       setClassSubjects(cs)
-
-      const rubricCodeById = rubricIndex(rubrics)
-      const exclusions     = buildExclusionSet(lecture.rows)
-      const portee         = porteeEffective(cs, scope)
-
-      // DR-003 — le mapping ne depend ni de l'eleve ni des notes : on le
-      // constate une fois pour la salle.
-      setUnmappedSubjects(
-        toSubjectInputs({ classSubjects: cs, grades: [], rubricCodeById, enrollmentId: '' }).unmapped,
-      )
-
-      const rows = await Promise.all(
-        enr.map(async (enrollment) => {
-          try {
-            const res       = await fetch(`/api/grades/enrollment/${enrollment.id}?stepId=${stepId}`, { credentials: 'include' })
-            const rawGrades = res.ok ? await res.json() : []
-
-            // Même portée que le bulletin : sans elle, les matières d'examen
-            // des autres filières entraient comme notes manquantes.
-            const { subjects } = toScopedSubjectInputs({
-              classSubjects: cs,
-              grades:        rawGrades,
-              rubricCodeById,
-              enrollmentId:  enrollment.id,
-              exclusions,
-              scope:         portee,
-              trackId:       enrollment.trackId,
-            })
-            const step = computeStep(subjects)
-
-            const grades:         Record<string, number | null> = {}
-            const subjectStates:  GradeRow['subjectStates']     = {}
-            const subjectOutputs: Record<string, SubjectOutput> = {}
-            const maxScores:      Record<string, number>        = {}
-            let anyMissing     = false
-
-            for (const rubrique of [step.r1, step.r2, step.r3]) {
-              for (const s of rubrique.subjects) {
-                subjectStates[s.classSubjectId]  = s.state
-                subjectOutputs[s.classSubjectId] = s
-                maxScores[s.classSubjectId]     = s.denominator.toNumber()
-                // La colonne affiche la note dans SON bareme, pas ramenee sur 10.
-                grades[s.classSubjectId]        = s.state === 'noted' ? s.numerator.toNumber() : null
-                if (s.state === 'missing') anyMissing = true
-              }
-            }
-
-            // Sur /10. Null si les trois rubriques ont un denominateur nul :
-            // rien d'exploitable.
-            const exact = stepAverageOrNull(step)
-
-            return {
-              enrollmentId: enrollment.id,
-              studentId:    enrollment.student.id,
-              lastname:     enrollment.student.user.lastname,
-              firstname:    enrollment.student.user.firstname,
-              studentCode:  enrollment.student.studentCode,
-              grades,
-              // Flottant pour le rang SEULEMENT (voir GradeRow.average).
-              average:      exact === null ? null : exact.toNumber(),
-              exact,
-              subjectOutputs,
-              // Une matiere DISPENSEE ne rend pas l'eleve incomplet.
-              isComplete:   !anyMissing,
-              rang:         null,
-              subjectStates,
-              maxScores,
-            } as GradeRow
-          } catch {
-            return {
-              enrollmentId: enrollment.id,
-              studentId:    enrollment.student.id,
-              lastname:     enrollment.student.user.lastname,
-              firstname:    enrollment.student.user.firstname,
-              studentCode:  enrollment.student.studentCode,
-              grades:       {},
-              average:      null,
-              exact:        null,
-              subjectOutputs: {},
-              isComplete:   false,
-              rang:         null,
-              subjectStates: {},
-              maxScores:    {},
-            } as GradeRow
-          }
-        })
-      )
-
-      rows.sort((a, b) => `${a.lastname} ${a.firstname}`.localeCompare(`${b.lastname} ${b.firstname}`))
-
-      // ── Fix : rang n'incrémente que pour les élèves avec une moyenne ──────
-      const ranked = [...rows].sort((a, b) => (b.average ?? -1) - (a.average ?? -1))
-      let rang = 1
-      ranked.forEach((row, i) => {
-        if (row.average === null) {
-          row.rang = null
-        } else if (i > 0 && ranked[i - 1].average === row.average) {
-          row.rang = ranked[i - 1].rang
-          rang++
-        } else {
-          row.rang = rang
-          rang++
-        }
-      })
-
+      setGrille(construireGrille(resultats, eleves))
+    } catch (err) {
       if (perime()) return
-      setGradeRows(rows)
-    } catch {
-      if (perime()) return
-      toast({ title: "Erreur", description: "Impossible de charger les notes", variant: "destructive" })
+      setErreurGrille(`Les notes n’ont pas pu être chargées. ${toMessage(err)}`)
     } finally {
       if (!perime()) setLoadingGrid(false)
     }
-  }, [rubrics, scope, toast])
+  }, [scope])
 
   useEffect(() => {
     if (selectedSession && selectedStep) loadGrid(selectedSession, selectedStep)
@@ -357,18 +210,25 @@ export function GradesViewContent(props: GradesViewContentProps) {
       // Plus de salle ou d'étape : un chargement encore en vol est périmé.
       dernierChargement.current += 1
       setLoadingGrid(false)
-      setGradeRows([]); setClassSubjects([]); setUnmappedSubjects([])
+      setGrille(null); setClassSubjects([]); setErreurGrille(null)
     }
   }, [selectedSession, selectedStep, loadGrid])
 
-  // ── Portée affichée ───────────────────────────────────────────────────────
-  // Les colonnes suivent la portée du calcul : tronc commun en bulletin normal,
-  // matières de filière en bulletin d'examen.
+  // ── Matières affichées ────────────────────────────────────────────────────
+  // Celles que le serveur a retenues à cette étape, dans l'ordre des affectations.
   const hasTrackSubjects = useMemo(() => classSubjects.some(cs => cs.trackId != null), [classSubjects])
-  const visibleSubjects  = useMemo(() => {
-    const portee = porteeEffective(classSubjects, scope)
-    return classSubjects.filter(cs => portee === 'common' ? cs.trackId == null : cs.trackId != null)
-  }, [classSubjects, scope])
+  const visibleSubjects  = useMemo(
+    () => classSubjects.filter(cs => grille?.matieres.has(cs.id)),
+    [classSubjects, grille],
+  )
+  const gradeRows = grille?.lignes ?? []
+
+  // DR-003 — matières dont la rubrique n'est ni R1, ni R2, ni R3 : hors calcul
+  // côté serveur. Signalées, jamais ignorées.
+  const unmappedSubjects = useMemo(() => {
+    const reconnues = new Set(rubrics.filter(r => ['R1', 'R2', 'R3'].includes(r.code)).map(r => r.id))
+    return rubrics.length === 0 ? [] : classSubjects.filter(cs => !reconnues.has(cs.subject.rubric?.id ?? ''))
+  }, [classSubjects, rubrics])
 
   // ── Groupes rubriques ─────────────────────────────────────────────────────
   const rubricGroups = useMemo(() => {
@@ -381,36 +241,13 @@ export function GradesViewContent(props: GradesViewContentProps) {
       const subjects = visibleSubjects.filter(cs => cs.subject.rubric?.id && rubricMap[cs.subject.rubric.id] === code)
       if (subjects.length > 0) groups.push({ rubric, subjects })
     })
-    const withoutRubric = visibleSubjects.filter(cs => !cs.subject.rubric)
-    if (withoutRubric.length > 0) groups.push({ rubric: { id: 'none', code: '—', name: 'Sans rubrique' }, subjects: withoutRubric })
     return groups
   }, [visibleSubjects, rubrics])
 
   // ── KPIs ──────────────────────────────────────────────────────────────────
-  // Regle 3 via computeClassAverage : une dispense sort de la moyenne de
-  // colonne, une note manquante y compte ZERO (27/30 contre 27/27). Chaque
-  // eleve y entre par SA moyenne de la matiere, ce qui neutralise les baremes
-  // reduits par une dispense partielle ; le resultat est rendu dans le bareme
-  // nominal de la colonne, celui des cellules. Portee : les colonnes visibles,
-  // donc les memes matieres que la moyenne d'eleve.
-  const columnAverages = useMemo(() => {
-    const avgs: Record<string, Decimal | null> = {}
-    visibleSubjects.forEach(cs => {
-      avgs[cs.id] = moyenneColonne(
-        gradeRows.map(r => r.subjectOutputs[cs.id]),
-        new DecimalJs(effectiveMaxScore(cs)),
-      )
-    })
-    return avgs
-  }, [visibleSubjects, gradeRows])
-
-  const classAverage = useMemo(
-    () => moyenneClasse(gradeRows.map(r => r.exact)),
-    [gradeRows],
-  )
-
-  const completeCount   = gradeRows.filter(r => r.isComplete).length
-  const incompleteCount = gradeRows.length - completeCount
+  const classAverage    = grille?.moyenneClasse ?? null
+  const completeCount   = gradeRows.filter(r => r.statut === 'COMPLET').length
+  const incompleteCount = gradeRows.filter(r => r.statut === 'INCOMPLET' || r.statut === 'NON_EVALUE').length
 
   // ── Helpers UI ────────────────────────────────────────────────────────────
   const rubricClasses = (code: string) => {
@@ -528,7 +365,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="common">Bulletin normal (tronc commun)</SelectItem>
+                    <SelectItem value="common">Bulletin normal</SelectItem>
                     <SelectItem value="exam">Bulletin d&apos;examen (matières de la filière)</SelectItem>
                   </SelectContent>
                 </Select>
@@ -554,7 +391,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
           <AlertTitle>Matières non rattachées à une rubrique</AlertTitle>
           <AlertDescription>
             {unmappedSubjects.length === 1 ? 'Cette matière est exclue' : 'Ces matières sont exclues'}
-            {' '}du calcul de la moyenne : {unmappedSubjects.map(u => u.name).join(', ')}.
+            {' '}du calcul de la moyenne : {unmappedSubjects.map(u => u.subject.name).join(', ')}.
             Rattachez-{unmappedSubjects.length === 1 ? 'la' : 'les'} à R1, R2 ou R3 pour
             {unmappedSubjects.length === 1 ? " qu'elle soit prise" : " qu'elles soient prises"} en compte.
           </AlertDescription>
@@ -587,11 +424,11 @@ export function GradesViewContent(props: GradesViewContentProps) {
             </div>
             <Skeleton className="h-96 w-full rounded-xl" />
           </div>
-        ) : dispensesIndisponibles ? (
+        ) : erreurGrille ? (
           <Card className="border bg-card shadow-sm">
             <CardContent className="flex flex-col items-center justify-center gap-3 py-10">
               <p role="alert" className="max-w-prose text-center text-sm text-warning-ink">
-                {MESSAGE_DISPENSES_INDISPONIBLES}
+                {erreurGrille}
               </p>
               <Button variant="outline" onClick={() => loadGrid(selectedSession, selectedStep)}>Réessayer</Button>
             </CardContent>
@@ -657,7 +494,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                     <div>
                       <CardTitle className="text-base font-semibold">Grille des notes</CardTitle>
                       <CardDescription>
-                        {gradeRows.length} élève{gradeRows.length > 1 ? 's' : ''} · {classSubjects.length} matière{classSubjects.length > 1 ? 's' : ''}
+                        {gradeRows.length} élève{gradeRows.length > 1 ? 's' : ''} · {visibleSubjects.length} matière{visibleSubjects.length > 1 ? 's' : ''}
                       </CardDescription>
                     </div>
                     {isLocked && (
@@ -670,7 +507,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                 <Separator />
                 <CardContent className="p-0">
                   <div className="max-h-[68vh] overflow-auto">
-                    <Table className="min-w-full" style={{ minWidth: `${520 + classSubjects.length * 108}px` }}>
+                    <Table className="min-w-full" style={{ minWidth: `${520 + visibleSubjects.length * 108}px` }}>
                       <TableHeader>
                         {/* Ligne 1 — Rubriques */}
                         <TableRow className="bg-muted/60 hover:bg-muted/60">
@@ -712,7 +549,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                             rowSpan={2}
                             className="min-w-[60px] border-l border-border text-center align-middle text-xs font-semibold uppercase tracking-wider text-foreground"
                           >
-                            Rang
+                            {grille?.rangParFiliere ? 'Rang (filière)' : 'Rang'}
                           </TableHead>
                           <TableHead
                             rowSpan={2}
@@ -750,15 +587,15 @@ export function GradesViewContent(props: GradesViewContentProps) {
                           >
                             <TableCell className="sticky left-0 z-10 border-r-2 border-border bg-card pl-6 shadow-[1px_0_0_hsl(var(--border))] group-hover:bg-muted/80">
                               <div className="text-sm font-semibold text-foreground">{row.lastname}</div>
-                              <div className="text-xs text-muted-foreground">{row.firstname}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {row.firstname}{row.filiere ? ` · ${row.filiere}` : ''}
+                              </div>
                             </TableCell>
                             {rubricGroups.map(group => {
                               const rc = rubricClasses(group.rubric.code)
                               return group.subjects.map((cs, i) => {
-                                const note = row.grades[cs.id]
-                                // Bareme effectif calcule par le module : plus de
-                                // troncature d[0], plus de bareme magique 10.
-                                const max = row.maxScores[cs.id] ?? 0
+                                const c = row.cases[cs.id]
+                                const note = c?.note ?? null
                                 return (
                                   <TableCell
                                     key={cs.id}
@@ -767,19 +604,21 @@ export function GradesViewContent(props: GradesViewContentProps) {
                                       i === 0 ? `border-l-2 ${rc.border}` : "border-l border-border/50"
                                     )}
                                   >
-                                    {note !== null && note !== undefined ? (
+                                    {c && note !== null ? (
                                       <span
                                         className={cn(
                                           "inline-flex min-w-[64px] justify-center rounded-md border bg-background px-2 py-1 font-bold shadow-sm",
-                                          noteColorClass(note, max)
+                                          noteColorClass(note.toNumber(), c.bareme.toNumber())
                                         )}
-                                        title={`${cs.subject.name} : ${note.toFixed(2)} / ${max}`}
+                                        title={`${cs.subject.name} : ${afficherMoyenne(note)} / ${c.bareme.toFixed()}${c.etat === 'PARTIELLE' ? ' ; une sous-matière sans note' : ''}`}
                                       >
-                                        {note.toFixed(2)}
+                                        {afficherMoyenne(note)}{c.etat === 'PARTIELLE' ? '*' : ''}
                                       </span>
-                                    ) : (
-                                      <span className="inline-flex min-w-[64px] justify-center rounded-md border border-dashed px-2 py-1 text-muted-foreground">—</span>
-                                    )}
+                                    ) : c ? (
+                                      <span className="inline-flex min-w-[64px] justify-center rounded-md border border-dashed px-2 py-1 text-muted-foreground">
+                                        {c.etat === 'DISPENSEE' ? 'Disp.' : '—'}
+                                      </span>
+                                    ) : null}
                                   </TableCell>
                                 )
                               })
@@ -788,36 +627,30 @@ export function GradesViewContent(props: GradesViewContentProps) {
                             <TableCell
                               className={cn(
                                 "min-w-[96px] border-l-2 border-border bg-primary/5 text-center text-sm font-bold tabular-nums",
-                                averageColorClass(row.exact)
+                                averageColorClass(row.moyenne)
                               )}
                             >
                               <span className="inline-flex min-w-[72px] justify-center rounded-md bg-background px-2 py-1 shadow-sm">
-                                {fmt(row.exact)}
+                                {fmt(row.moyenne)}
                               </span>
                             </TableCell>
                             {/* Statut */}
                             <TableCell className="border-l border-border text-center">
-                              {row.isComplete ? (
-                                <Badge className="border-success-border bg-success-soft text-success-ink hover:bg-success-soft">
-                                  Complet
-                                </Badge>
-                              ) : (
-                                <Badge className="border-warning-border bg-warning-soft text-warning-ink hover:bg-warning-soft">
-                                  Incomplet
-                                </Badge>
-                              )}
+                              <Badge className={cn("whitespace-nowrap", TON_STATUT[row.statut])}>
+                                {LIBELLE_STATUT[row.statut]}
+                              </Badge>
                             </TableCell>
                             {/* Rang */}
                             <TableCell className="border-l border-border text-center text-sm font-bold tabular-nums text-foreground">
-                              {row.rang !== null ? `${row.rang}e` : '—'}
+                              {row.rang === null ? '—' : row.rang === 1 ? '1er' : `${row.rang}e`}
                             </TableCell>
                             {/* Appréciation */}
                             <TableCell className="border-l border-border text-center">
                               <Badge
-                                variant={row.exact !== null ? "secondary" : "outline"}
+                                variant={row.moyenne !== null ? "secondary" : "outline"}
                                 className="font-bold tabular-nums"
                               >
-                                {getAppreciation(row.exact)}
+                                {getAppreciation(row.statut === 'DISPENSE_ETAPE' ? null : row.moyenne)}
                               </Badge>
                             </TableCell>
                           </TableRow>
@@ -841,7 +674,8 @@ export function GradesViewContent(props: GradesViewContentProps) {
                                   i === 0 ? `border-l-2 ${rc.border}` : "border-l border-border/50"
                                 )}
                               >
-                                {fmt(columnAverages[cs.id])}
+                                {fmt(grille?.moyennesColonnes[cs.id]?.valeur ?? null)}
+                                {grille?.moyennesColonnes[cs.id]?.auBareme === false && ' /10'}
                               </TableCell>
                             ))
                           })}
@@ -855,6 +689,13 @@ export function GradesViewContent(props: GradesViewContentProps) {
                       </TableFooter>
                     </Table>
                   </div>
+                  <p className="border-t border-border px-6 py-3 text-xs text-muted-foreground">
+                    Mêmes moyennes que le bulletin. « — » : note manquante, comptée 0 · « * » : une sous-matière sans note ·
+                    « Disp. » : matière dispensée · case vide : matière qui ne concerne pas l’élève · pas de rang pour un
+                    élève incomplet, non évalué ou dispensé de l’étape.
+                    {grille && grille.comptesNonAffiches > 0 &&
+                      ` La moyenne de classe et le rang comptent aussi ${grille.comptesNonAffiches} élève${grille.comptesNonAffiches > 1 ? 's' : ''} non affiché${grille.comptesNonAffiches > 1 ? 's' : ''} (diplômé, ou parti après cette étape).`}
+                  </p>
                 </CardContent>
               </Card>
             )}

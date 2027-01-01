@@ -8,7 +8,7 @@
  */
 
 import Decimal from 'decimal.js'
-import { computeClassAverage, formatAverage, DISPLAY_SCALE, type SubjectOutput } from './compute'
+import { formatAverage, DISPLAY_SCALE } from './compute'
 
 /** Formatage d'une moyenne sur 10 : le meme que celui du bulletin. */
 export function afficherMoyenne(value: Decimal | null): string {
@@ -30,29 +30,4 @@ export function bandePourcent(moyenneSur10: Decimal | null): number | null {
   const p = moyenneSur10.times(DISPLAY_SCALE)
   if (p.isInteger()) return p.toNumber()
   return p.floor().toNumber() + 0.5
-}
-
-/**
- * Moyenne de classe d'une colonne, dans le bareme NOMINAL de la colonne (celui
- * des cellules).
- *
- * Regle 3, via computeClassAverage : chaque eleve compte par sa moyenne de la
- * matiere sur 10 (SubjectOutput.average). Un eleve dispense (average null) est
- * exclu, une note manquante compte 0. Un eleve dont la matiere est hors de la
- * portee affichee est passe en `undefined` et ignore.
- */
-export function moyenneColonne(
-  sorties: Array<SubjectOutput | undefined>,
-  baremeNominal: Decimal,
-): Decimal | null {
-  const entries = sorties
-    .filter((s): s is SubjectOutput => s !== undefined)
-    .map((s) => ({ average: s.average }))
-  const surDix = computeClassAverage(entries)
-  return surDix === null ? null : surDix.dividedBy(DISPLAY_SCALE).times(baremeNominal)
-}
-
-/** Moyenne de classe de l'etape : eleves sans moyenne (null) exclus. */
-export function moyenneClasse(moyennes: Array<Decimal | null>): Decimal | null {
-  return computeClassAverage(moyennes.map((average) => ({ average })))
 }
