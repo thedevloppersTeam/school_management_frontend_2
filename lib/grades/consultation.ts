@@ -59,7 +59,7 @@ export interface GrilleConsultation {
   moyenneClasse: Decimal | null
   /** Le rang est donné dans la filière (au moins un élève affiché en a une). */
   rangParFiliere: boolean
-  /** Élèves comptés dans la moyenne de classe mais non affichés (partis après l'étape). */
+  /** Élèves comptés (moyenne de classe, rang) mais non affichés : diplômés, ou partis après l'étape. */
   comptesNonAffiches: number
 }
 
@@ -97,14 +97,21 @@ export function auBareme(moyenneSur10: Decimal, bareme: Decimal): Decimal {
   return moyenneSur10.times(bareme).dividedBy(10).toDecimalPlaces(DECIMALES_MISE_AU_BAREME, Decimal.ROUND_HALF_UP)
 }
 
-/** Rang sur la moyenne IMPRIMÉE, ex aequo 1, 1, 3 ; élèves au statut « complet » seulement. */
-function poserRangs(lignes: LigneConsultation[], groupeDe: (l: LigneConsultation) => string): void {
-  const classes = lignes.filter((l) => l.statut === 'COMPLET' && l.moyenne !== null)
-  const imprimee = new Map(classes.map((l) => [l, new Decimal(formatAverage(l.moyenne))]))
-  for (const l of classes) {
-    const sienne = imprimee.get(l) as Decimal
-    l.rang = 1 + classes.filter((x) => groupeDe(x) === groupeDe(l) && (imprimee.get(x) as Decimal).gt(sienne)).length
-  }
+/**
+ * Rangs de la salle : sur la moyenne IMPRIMÉE, ex aequo 1, 1, 3, par filière ; élèves au statut
+ * « complet » seulement. Population du SERVEUR, celle de la moyenne de classe et du rapport de classe :
+ * un élève diplômé, ou parti après l'étape, garde son rang même s'il n'est pas affiché.
+ */
+function rangsDeLaSalle(resultats: RoomResults): Map<string, number> {
+  const classes = resultats.students.flatMap((s) => {
+    const etape = s.steps.find((st) => st.stepId === resultats.stepId)
+    const moyenne = dec(etape?.averageOrNull)
+    if (!s.countedInClassAverage || moyenne === null || statutDe(etape) !== 'COMPLET') return []
+    return [{ id: s.enrollmentId, filiere: s.trackId, imprimee: new Decimal(formatAverage(moyenne)) }]
+  })
+  return new Map(
+    classes.map((e) => [e.id, 1 + classes.filter((x) => x.filiere === e.filiere && x.imprimee.gt(e.imprimee)).length]),
+  )
 }
 
 export function construireGrille(resultats: RoomResults, eleves: readonly EleveConsulte[]): GrilleConsultation {
@@ -112,7 +119,7 @@ export function construireGrille(resultats: RoomResults, eleves: readonly EleveC
   const etapeDe = (enrollmentId: string) =>
     parInscription.get(enrollmentId)?.steps.find((st) => st.stepId === resultats.stepId)
 
-  const filiereDe = new Map(eleves.map((e) => [e.id, e.trackId ?? '']))
+  const rangs = rangsDeLaSalle(resultats)
   const matieres = new Set<string>()
   const lignes: LigneConsultation[] = eleves.map((e) => {
     const etape = etapeDe(e.id)
@@ -129,11 +136,10 @@ export function construireGrille(resultats: RoomResults, eleves: readonly EleveC
       cases,
       moyenne: dec(etape?.averageOrNull),
       statut: statutDe(etape),
-      rang: null,
+      rang: rangs.get(e.id) ?? null,
     }
   })
   lignes.sort((a, b) => `${a.lastname} ${a.firstname}`.localeCompare(`${b.lastname} ${b.firstname}`, 'fr'))
-  poserRangs(lignes, (l) => filiereDe.get(l.enrollmentId) ?? '')
 
   const classe = resultats.classAverages.all
   const comptes = resultats.students.filter((s) => s.countedInClassAverage)

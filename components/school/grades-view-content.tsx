@@ -158,8 +158,9 @@ export function GradesViewContent(props: GradesViewContentProps) {
         ])
         if (sessionsData) setSessions(sessionsData)
         setSteps([...stepsData].sort((a, b) => a.stepNumber - b.stepNumber))
-        if (rubricsRes.ok) setRubrics(await rubricsRes.json())
-        
+        // Sans les rubriques, la grille n'aurait aucune colonne : la panne se dit.
+        if (!rubricsRes.ok) throw new Error(`subject-rubrics ${rubricsRes.status}`)
+        setRubrics(await rubricsRes.json())
       } catch {
         toast({ title: "Erreur", description: "Impossible de charger le contexte", variant: "destructive" })
       } finally {
@@ -649,7 +650,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                                 variant={row.moyenne !== null ? "secondary" : "outline"}
                                 className="font-bold tabular-nums"
                               >
-                                {getAppreciation(row.moyenne)}
+                                {getAppreciation(row.statut === 'DISPENSE_ETAPE' ? null : row.moyenne)}
                               </Badge>
                             </TableCell>
                           </TableRow>
@@ -693,7 +694,7 @@ export function GradesViewContent(props: GradesViewContentProps) {
                     « Disp. » : matière dispensée · case vide : matière qui ne concerne pas l’élève · pas de rang pour un
                     élève incomplet, non évalué ou dispensé de l’étape.
                     {grille && grille.comptesNonAffiches > 0 &&
-                      ` La moyenne de classe compte aussi ${grille.comptesNonAffiches} élève${grille.comptesNonAffiches > 1 ? 's' : ''} parti${grille.comptesNonAffiches > 1 ? 's' : ''} après cette étape.`}
+                      ` La moyenne de classe et le rang comptent aussi ${grille.comptesNonAffiches} élève${grille.comptesNonAffiches > 1 ? 's' : ''} non affiché${grille.comptesNonAffiches > 1 ? 's' : ''} (diplômé, ou parti après cette étape).`}
                   </p>
                 </CardContent>
               </Card>

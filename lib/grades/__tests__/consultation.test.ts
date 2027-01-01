@@ -57,11 +57,18 @@ describe('construireGrille', () => {
 
   it('salle à filières : rang dans la filière', () => {
     const ok = [matiere('m', 'noted', '14')]
-    const g = construireGrille(salle([resultat('A', '8', ok), resultat('B', '7', ok), resultat('C', '6', ok)], '7'),
+    const g = construireGrille(salle([resultat('A', '8', ok, { trackId: 't-SVT' }), resultat('B', '7', ok, { trackId: 't-SES' }), resultat('C', '6', ok, { trackId: 't-SVT' })], '7'),
       [eleve('A', 'SVT'), eleve('B', 'SES'), eleve('C', 'SVT')])
     expect(g.rangParFiliere).toBe(true)
     expect(g.lignes.map((l) => [l.filiere, l.rang])).toEqual([['SVT', 1], ['SES', 1], ['SVT', 2]])
   })
+
+  it.each([['DROPPED', 'parti après l’étape'], ['GRADUATED', 'diplômé']] as const)(
+    'un élève %s (%s) mieux classé garde son rang, même non affiché', (status) => {
+      const ok = [matiere('m', 'noted', '14')]
+      const g = construireGrille(salle([resultat('A', '8', ok), resultat('P', '9', ok, { status })], '8.5'), [eleve('A')])
+      expect(ligne(g, 'A').rang).toBe(2)
+    })
 
   it('états des cases : notée, partielle, manquante, dispensée, absente', () => {
     const g = construireGrille(salle([
