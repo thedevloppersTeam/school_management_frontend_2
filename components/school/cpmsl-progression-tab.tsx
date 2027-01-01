@@ -1,6 +1,5 @@
 "use client"
 
-import { clientFetch as apiFetch } from '@/lib/client-fetch'
 import { useState, useEffect, useCallback, useMemo, useRef, useId } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -38,9 +37,11 @@ import {
   filtrerParClasseSalle,
   ligneCorrespondRecherche,
   type IdentiteLigneAvancement,
+  type StatutAvancement,
 } from "@/lib/classes/avancement"
 import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
-import { fetchClassSubjects, fetchEnrollments } from "@/lib/api/grades"
+import { avancementDeLaSalle, fetchAvancementSaisie, pourcentageSaisi } from "@/lib/api/avancement-saisie"
+import { toMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -51,10 +52,10 @@ interface ClassProgress {
   levelOrder: number | null    // rang dans le cursus, pour le tri
   classTypeName: string   // la CLASSE, ex. « 1e AF »
   salleLabel: string      // la SALLE, ex. « A » — jamais une filiere
-  totalExpected: number   // enrollments × class-subjects
-  totalEntered: number    // grades effectivement saisies
+  totalExpected: number   // paires (élève, matière) attendues
+  totalEntered: number    // paires sans case manquante
   pct: number             // 0-100
-  status: 'complete' | 'in-progress' | 'not-started'
+  status: StatutAvancement
 }
 
 interface CPMSLProgressionTabProps {
@@ -109,6 +110,7 @@ export function CPMSLProgressionTab({
   const [selectedStep, setSelectedStep]         = useState("")
   const [classProgress, setClassProgress]       = useState<ClassProgress[]>([])
   const [loading, setLoading]                   = useState(false)
+  const [erreur, setErreur]                     = useState<string | null>(null)
   const [searchQuery, setSearchQuery]           = useState("")
   // Filtre Classe puis Salle (T8, D3-b), LOCAL à l'onglet : en mode filtre,
   // « Toutes » vaut null, et la sélection partagée de Saisie ne doit pas s'en
@@ -127,94 +129,22 @@ export function CPMSLProgressionTab({
     const jeton = dernierCalcul.current
     setLoading(true)
     setClassProgress([])
+    setErreur(null)
 
     try {
-      const results = await Promise.all(
-        sessions.map(async (session): Promise<ClassProgress> => {
-          try {
-            // 1. Matières assignées + inscriptions en parallèle
-            const [classSubjects, enrollments] = await Promise.all([
-              fetchClassSubjects(session.id),
-              fetchEnrollments(session.id),
-            ])
-
-            if (classSubjects.length === 0 || enrollments.length === 0) {
-              return {
-                sessionId: session.id,
-                ...identiteClasse(session),
-                totalExpected: 0,
-                totalEntered: 0,
-                pct: 0,
-                status: 'not-started',
-              }
-            }
-
-            // 2. Compter les notes saisies pour chaque matière
-            //
-            // Le numérateur se compte sur les MÊMES paires que le dénominateur.
-            // /api/grades/class-subject/:id/step/:id ne filtre pas le statut de
-            // l'inscription et renvoie aussi les notes de section. Compter les
-            // lignes brutes faisait donc entrer deux populations étrangères au
-            // dénominateur : les notes portées par une inscription TRANSFERRED,
-            // et les notes de section d'une matière découpée, comptées autant de
-            // fois qu'elle a de sections. Le pourcentage pouvait dépasser 100 %
-            // et marquer une salle « complète » alors qu'il manquait des notes.
-            //
-            // On compte des paires (inscription, matière) distinctes, restreintes
-            // aux inscriptions du dénominateur. Le numérateur est alors borné par
-            // construction : au plus une paire par matière et par élève retenu,
-            // soit exactement totalExpected.
-            const enrollmentIds = new Set(enrollments.map(e => e.id))
-
-            const gradesCounts = await Promise.all(
-              classSubjects.map(async (cs) => {
-                try {
-                  const grades = await apiFetch<Array<{ id: string; enrollmentId: string }>>(
-                    `/api/grades/class-subject/${cs.id}/step/${stepId}`
-                  )
-                  const notes = new Set(
-                    grades
-                      .filter(g => enrollmentIds.has(g.enrollmentId))
-                      .map(g => g.enrollmentId)
-                  )
-                  return notes.size
-                } catch {
-                  return 0
-                }
-              })
-            )
-
-            const totalEntered  = gradesCounts.reduce((s, v) => s + v, 0)
-            const totalExpected = classSubjects.length * enrollments.length
-            const pct = totalExpected > 0
-              ? Math.round((totalEntered / totalExpected) * 100)
-              : 0
-
-            const status: ClassProgress['status'] =
-              pct === 100 ? 'complete' :
-              pct > 0     ? 'in-progress' :
-              'not-started'
-
-            return {
-              sessionId:     session.id,
-              ...identiteClasse(session),
-              totalExpected,
-              totalEntered,
-              pct,
-              status,
-            }
-          } catch {
-            return {
-              sessionId: session.id,
-              ...identiteClasse(session),
-              totalExpected: 0,
-              totalEntered:  0,
-              pct:           0,
-              status:        'not-started',
-            }
-          }
-        })
-      )
+      // Notes attendues et saisies : calculées par le serveur, comme à la clôture.
+      const avancements = await fetchAvancementSaisie(yearId, stepId)
+      const results = sessions.map((session): ClassProgress => {
+        const { attendues, saisies, statut } = avancementDeLaSalle(avancements, session.id)
+        return {
+          sessionId: session.id,
+          ...identiteClasse(session),
+          totalExpected: attendues,
+          totalEntered: saisies,
+          pct: pourcentageSaisi(saisies, attendues),
+          status: statut,
+        }
+      })
 
       if (jeton !== dernierCalcul.current) return
 
@@ -225,11 +155,11 @@ export function CPMSLProgressionTab({
       setClassProgress(results)
     } catch (err) {
       if (jeton !== dernierCalcul.current) return
-      console.error('[progression] erreur:', err)
+      setErreur(toMessage(err))
     } finally {
       if (jeton === dernierCalcul.current) setLoading(false)
     }
-  }, [sessions])
+  }, [sessions, yearId])
 
   useEffect(() => {
     if (selectedStep) loadProgress(selectedStep)
@@ -247,7 +177,7 @@ export function CPMSLProgressionTab({
   // ── KPIs (suivent le filtre Classe / Salle, pas la recherche) ────────────────
   const totalExpected = lignesFiltrees.reduce((s, c) => s + c.totalExpected, 0)
   const totalEntered  = lignesFiltrees.reduce((s, c) => s + c.totalEntered,  0)
-  const globalPct     = totalExpected > 0 ? Math.round((totalEntered / totalExpected) * 100) : 0
+  const globalPct     = pourcentageSaisi(totalEntered, totalExpected)
   const complete      = lignesFiltrees.filter(c => c.status === 'complete').length
   const inProgress    = lignesFiltrees.filter(c => c.status === 'in-progress').length
   const notStarted    = lignesFiltrees.filter(c => c.status === 'not-started').length
@@ -279,6 +209,9 @@ export function CPMSLProgressionTab({
           En cours
         </Badge>
       )
+    }
+    if (status === 'not-applicable') {
+      return <Badge variant="outline" className="text-muted-foreground">Aucun élève</Badge>
     }
     return (
       <Badge variant="secondary">
@@ -362,6 +295,16 @@ export function CPMSLProgressionTab({
           </div>
           <Skeleton className="h-96 w-full rounded-xl" />
         </div>
+      )}
+
+      {/* Lecture en échec : jamais des zéros à la place d'une panne */}
+      {selectedStep && !loading && erreur && (
+        <Card className="border bg-card shadow-sm">
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-16">
+            <p role="alert" className="max-w-prose text-center text-sm text-error-ink">{erreur}</p>
+            <Button variant="outline" onClick={() => loadProgress(selectedStep)}>Réessayer</Button>
+          </CardContent>
+        </Card>
       )}
 
       {/* Contenu */}
@@ -510,7 +453,7 @@ export function CPMSLProgressionTab({
                           {renderStatusBadge(cp.status)}
                         </TableCell>
                         <TableCell className="pr-6 text-right">
-                          {cp.status !== 'complete' && onNavigateToSaisie && (
+                          {cp.status !== 'complete' && cp.status !== 'not-applicable' && onNavigateToSaisie && (
                             <Button
                               variant="ghost"
                               size="sm"

@@ -43,6 +43,7 @@ import {
   selectionDepuisSession,
   type SelectionClasseSalle,
 } from "@/lib/classes/selection"
+import { accepteNotes } from "@/lib/grades/accepte-notes"
 
 // `counts` : compteurs created / replaced de bulk-create (null = serveur qui ne
 // les fournit pas : ancien message, sur le nombre de saisies envoyées).
@@ -309,6 +310,9 @@ export default function GradesPage() {
     const contexte = { ...contexteAffiche.current }
     const { matiere, etape } = contexte
     if (!matiere || !etape) return
+    // Filet : la grille est déjà en lecture seule pour une matière que le serveur
+    // déclare non saisissable (`accepteNotes === false`) ; rien ne part non plus d'ici.
+    if (classSubjects.some(cs => cs.id === matiere && !accepteNotes(cs))) return
     // Périme toute lecture de notes en vol : seule la relecture ci-dessous
     // s'appliquera (R10).
     dernieresNotes.current += 1

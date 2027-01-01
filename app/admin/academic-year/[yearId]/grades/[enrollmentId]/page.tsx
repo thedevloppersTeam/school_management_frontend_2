@@ -27,13 +27,15 @@ import {
   effectiveMaxScore,
   type ApiClassSubject,
   type ApiGrade,
-  type CreateGradePayload,
   type SubjectScope,
 } from "@/lib/api/grades"
+import { MESSAGE_FILIERE_HORS_CLASSE, accepteNotes } from "@/lib/grades/accepte-notes"
+import { diffSaisieEleve } from "@/lib/grades/student-diff"
+import { FiliereHorsClasseHint } from "@/components/school/filiere-hors-classe-hint"
 import { parseDecimal } from "@/lib/decimal"
 import { libelleClasseSalle } from "@/lib/classes/labels"
 import { RUBRIQUE_WEIGHTS, type RubriqueCode } from "@/lib/bulletin/compute"
-import { parseScore, validateScoreInput } from "@/lib/grades/score-input"
+import { validateScoreInput } from "@/lib/grades/score-input"
 import { useUnsavedChangesWarning } from "@/hooks/use-unsaved-changes-warning"
 import { toMessage } from "@/lib/errors"
 import { bulkCreateParts, type BulkCreateCounts } from "@/lib/grades/save-summary"
@@ -48,7 +50,6 @@ import {
   memeContexte,
   reprendreApresRelecture,
   valeursApresRelecture,
-  type CaseEnvoyee,
   type CompteRendu,
 } from "@/lib/grades/saisie-conservee"
 import { CompteRenduSaisie } from "@/components/school/compte-rendu-saisie"
@@ -300,60 +301,22 @@ export default function StudentGradesPage() {
     [classSubjects],
   )
 
-  // Diff avec l'existant → create / update / delete
-  // Basé sur les matières VISIBLES : on n'enregistre jamais une note pour une
-  // matière masquée (autre filière, ou hors du filtre courant).
-  const diff = useMemo(() => {
-    const existingByKey = new Map<string, ApiGrade>()
-    for (const g of existingGrades) {
-      const key = g.sectionId ? `${g.classSubjectId}::${g.sectionId}` : g.classSubjectId
-      existingByKey.set(key, g)
-    }
-    const toCreate: CreateGradePayload[] = []
-    const toUpdate: { gradeId: string; studentScore: number }[] = []
-    const toDelete: string[] = []
-    // Les cases envoyées, avec le texte tapé (lot C, E85).
-    const envoyees: CaseEnvoyee[] = []
-
-    for (const cs of savableSubjects) {
-      // Matière dispensée entière : ses notes restent en base, ni envoyées ni supprimées.
-      if (dispensedSubjects.has(cs.id)) continue
-      const hasSections = cs.subject.hasSections && cs.subject.sections.length > 0
-      const targets = hasSections
-        ? cs.subject.sections.map(sec => ({ key: `${cs.id}::${sec.id}`, sectionId: sec.id }))
-        : [{ key: cs.id, sectionId: undefined as string | undefined }]
-
-      for (const t of targets) {
-        if (t.sectionId && excludedSections.has(t.sectionId)) continue // section dispensée : ignorer
-        const entry = entries.get(t.key)
-        const existing = existingByKey.get(t.key)
-        const raw = entry?.value?.trim() ?? ""
-
-        if (!raw) {
-          if (existing) { toDelete.push(existing.id); envoyees.push({ cle: t.key, valeur: '' }) } // note effacée = suppression
-          continue
-        }
-        if (!entry?.isValid) continue
-        const score = parseScore(raw)
-        if (score === null) continue
-        if (!existing) {
-          toCreate.push({
-            enrollmentId,
-            classSubjectId: cs.id,
-            ...(t.sectionId && { sectionId: t.sectionId }),
-            stepId: selectedStepId,
-            studentScore: score,
-            gradeType: "EXAM",
-          })
-          envoyees.push({ cle: t.key, valeur: raw })
-        } else if (score !== Number(existing.studentScore)) {
-          toUpdate.push({ gradeId: existing.id, studentScore: score })
-          envoyees.push({ cle: t.key, valeur: raw })
-        }
-      }
-    }
-    return { toCreate, toUpdate, toDelete, envoyees }
-  }, [savableSubjects, entries, existingGrades, excludedSections, dispensedSubjects, enrollmentId, selectedStepId])
+  // Diff avec l'existant → create / update / delete, calculé sur
+  // `savableSubjects` (portée de l'élève, filtre d'affichage exclu). N'y entrent
+  // jamais : une matière dispensée entière, une sous-matière dispensée, une
+  // matière à `accepteNotes === false` (lib/grades/student-diff.ts).
+  const diff = useMemo(
+    () => diffSaisieEleve({
+      subjects: savableSubjects,
+      entries,
+      existingGrades,
+      excludedSections,
+      dispensedSubjects,
+      enrollmentId,
+      stepId: selectedStepId,
+    }),
+    [savableSubjects, entries, existingGrades, excludedSections, dispensedSubjects, enrollmentId, selectedStepId],
+  )
 
   const dirtyCount = diff.toCreate.length + diff.toUpdate.length + diff.toDelete.length
   // L'alerte native ne couvre que la fermeture d'onglet, F5 et l'URL. Changer
@@ -468,8 +431,11 @@ export default function StudentGradesPage() {
   const { classe, salle } = libelleClasseSalle(enrollment?.classSession?.class)
 
   // Matières groupées par rubrique R1 → R2 → R3 (dans la portée choisie)
+  // Les matières non saisissables (accepteNotes === false) n'ont pas de champ
+  // éditable : elles ne reçoivent pas de collage et ne prennent pas de rang.
   const maxScoreByKey = new Map<string, number>()
   for (const cs of visibleSubjects) {
+    if (!accepteNotes(cs)) continue
     const hasSections = cs.subject.hasSections && cs.subject.sections.length > 0
     if (!hasSections) { maxScoreByKey.set(cs.id, effectiveMaxScore(cs)); continue }
     for (const sec of cs.subject.sections) maxScoreByKey.set(`${cs.id}::${sec.id}`, sec.maxScore)
@@ -486,6 +452,7 @@ export default function StudentGradesPage() {
   const inputOrder: string[] = []
   for (const cs of orderedForKeys) {
     if (dispensedSubjects.has(cs.id)) continue // matière dispensée : aucun champ éditable
+    if (!accepteNotes(cs)) continue
     const hasSections = cs.subject.hasSections && cs.subject.sections.length > 0
     if (!hasSections) { inputOrder.push(cs.id); continue }
     for (const sec of [...cs.subject.sections].sort((a, b) => a.displayOrder - b.displayOrder)) {
@@ -695,6 +662,9 @@ export default function StudentGradesPage() {
                     const startsGroup = ci === 0 || rubric !== prevRubric
                     const subj = cs.subject
                     const hasSections = subj.hasSections && subj.sections.length > 0
+                    // Décision du serveur : ligne grisée, notes en lecture seule.
+                    const fermee = !accepteNotes(cs)
+                    const ariaFermee = fermee ? ` — ${MESSAGE_FILIERE_HORS_CLASSE}` : ""
                     const rows: React.ReactNode[] = []
                     // Matière dispensée entière à l'étape (D-48) : note visible,
                     // grisée, non modifiable ; elle ne compte pas.
@@ -725,8 +695,8 @@ export default function StudentGradesPage() {
                       const entry = entries.get(key)
                       const err = entry && !entry.isValid
                       rows.push(
-                        <tr key={cs.id} className={ci > 0 ? "border-t" : ""}>
-                          <td className="px-3 py-1 font-semibold text-foreground">
+                        <tr key={cs.id} className={`${ci > 0 ? "border-t" : ""} ${fermee ? "bg-muted/30" : ""}`}>
+                          <td className={`px-3 py-1 font-semibold ${fermee ? "text-muted-foreground" : "text-foreground"}`}>
                             {subj.name}
                             {cs.track && (
                               <span className="ml-2 rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-3xs font-medium text-info-ink">
@@ -734,6 +704,7 @@ export default function StudentGradesPage() {
                               </span>
                             )}
                             {dispensedMark}
+                            {fermee && <FiliereHorsClasseHint className="ml-1" />}
                           </td>
                           <td className="px-3 py-1">
                             {subj.rubric?.code && <Badge variant="outline" className={RUBRIC_BADGE}>{rubricLabel(subj.rubric.code)}</Badge>}
@@ -741,14 +712,14 @@ export default function StudentGradesPage() {
                           <td className="px-3 py-1 text-center">
                             <Input
                               type="text" inputMode="decimal" autoComplete="off"
-                              placeholder="—" disabled={dispensed || exclusionsUnavailable}
+                              placeholder="—" disabled={fermee || dispensed || exclusionsUnavailable}
                               readOnly={saving}
-                              title={dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
+                              title={fermee ? MESSAGE_FILIERE_HORS_CLASSE : dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
                               value={entry?.value ?? ""}
                               onChange={e => setEntry(key, e.target.value, effectiveMaxScore(cs))}
                               onPaste={e => handlePasteFrom(key, e)}
                               data-grid-row={inputOrder.indexOf(key)}
-                              aria-label={`${subj.name} — ${studentName}, sur ${effectiveMaxScore(cs)}${dispensed ? " — matière dispensée, note non comptée" : ""}`}
+                              aria-label={`${subj.name} — ${studentName}, sur ${effectiveMaxScore(cs)}${dispensed ? " — matière dispensée, note non comptée" : ""}${ariaFermee}`}
                               aria-invalid={!!err}
                               aria-describedby={err ? `err-${key}` : undefined}
                               className={`h-7 text-center tabular-nums ${dispensed ? "border-dashed bg-muted/40 text-muted-foreground" : ""} ${err ? "border-destructive focus-visible:ring-destructive" : ""}`}
@@ -765,8 +736,8 @@ export default function StudentGradesPage() {
                     } else {
                       // Ligne parent (matière)
                       rows.push(
-                        <tr key={cs.id} className={`bg-muted/20 ${ci > 0 ? "border-t" : ""}`}>
-                          <td className="px-3 py-1 font-semibold text-foreground">
+                        <tr key={cs.id} className={`${fermee ? "bg-muted/30" : "bg-muted/20"} ${ci > 0 ? "border-t" : ""}`}>
+                          <td className={`px-3 py-1 font-semibold ${fermee ? "text-muted-foreground" : "text-foreground"}`}>
                             {subj.name}
                             {cs.track && (
                               <span className="ml-2 rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-3xs font-medium text-info-ink">
@@ -774,6 +745,7 @@ export default function StudentGradesPage() {
                               </span>
                             )}
                             {dispensedMark}
+                            {fermee && <FiliereHorsClasseHint className="ml-1" />}
                           </td>
                           <td className="px-3 py-1">
                             {subj.rubric?.code && <Badge variant="outline" className={RUBRIC_BADGE}>{rubricLabel(subj.rubric.code)}</Badge>}
@@ -790,7 +762,7 @@ export default function StudentGradesPage() {
                         const err = entry && !entry.isValid
                         const excluded = excludedSections.has(sec.id)
                         rows.push(
-                          <tr key={key} className="border-t">
+                          <tr key={key} className={`border-t ${fermee ? "bg-muted/30" : ""}`}>
                             <td className="px-3 py-1 pl-8 text-muted-foreground">
                               <span className="mr-1.5 text-muted-foreground" aria-hidden>└</span>
                               {sec.name}
@@ -801,14 +773,14 @@ export default function StudentGradesPage() {
                               <Input
                                 type="text" inputMode="decimal" autoComplete="off"
                                 placeholder="—"
-                                disabled={dispensed || excluded || exclusionsUnavailable}
+                                disabled={fermee || dispensed || excluded || exclusionsUnavailable}
                                 readOnly={saving}
-                                title={dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
+                                title={fermee ? MESSAGE_FILIERE_HORS_CLASSE : dispensed ? "Matière dispensée à cette étape : note conservée, non comptée" : undefined}
                                 value={valeurSousMatiere(entry?.value, dispensed, excluded)}
                                 onChange={e => setEntry(key, e.target.value, sec.maxScore)}
                                 onPaste={e => handlePasteFrom(key, e)}
                                 data-grid-row={inputOrder.indexOf(key)}
-                                aria-label={`${sec.name} — ${subj.name}, ${studentName}, sur ${sec.maxScore}${dispensed ? " — matière dispensée, note non comptée" : ""}`}
+                                aria-label={`${sec.name} — ${subj.name}, ${studentName}, sur ${sec.maxScore}${dispensed ? " — matière dispensée, note non comptée" : ""}${ariaFermee}`}
                                 aria-invalid={!!err}
                                 aria-describedby={err ? `err-${key}` : undefined}
                                 className={`h-7 text-center tabular-nums ${dispensed ? "border-dashed bg-muted/40 text-muted-foreground" : ""} ${err ? "border-destructive focus-visible:ring-destructive" : ""}`}

@@ -575,23 +575,30 @@ export function CPMSLYearConfigTabs({
   };
 
   // ── Handlers périodes ────────────────────────────────────────────────────
+  // Jeton : seul l'état de la DERNIÈRE étape demandée est appliqué.
+  const dernierEtatCloture = React.useRef(0);
   const handleClosePeriod = async (p: Period) => {
+    dernierEtatCloture.current += 1;
+    const jeton = dernierEtatCloture.current;
     setSelectedPeriod(p);
     setCloseReadiness([]);
     setReadinessLoading(true);
     setClosePeriodModalOpen(true);
     try {
-      const statuses = await computeClassroomStatuses(classrooms, levels, p.id);
+      const statuses = await computeClassroomStatuses(classrooms, levels, yearId, p.id);
+      if (jeton !== dernierEtatCloture.current) return;
       setCloseReadiness(statuses);
     } catch (err) {
-      console.error("[close-readiness]", err);
+      if (jeton !== dernierEtatCloture.current) return;
+      // Sans état lu, la fenêtre annoncerait « prêt à clôturer » sur une liste vide.
+      setClosePeriodModalOpen(false);
       toast({
         title: "Erreur",
         description: toMessage(err, "lors du calcul de l'état de clôture"),
         variant: "destructive",
       });
     } finally {
-      setReadinessLoading(false);
+      if (jeton === dernierEtatCloture.current) setReadinessLoading(false);
     }
   };
   const handleReopenPeriod = (p: Period) => {
