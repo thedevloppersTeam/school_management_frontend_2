@@ -9,7 +9,8 @@
  */
 import type { SelectionClasseSalle } from './selection'
 
-export type StatutAvancement = 'complete' | 'in-progress' | 'not-started'
+/** 'not-applicable' : aucun élève attendu à l'étape (salle vide, ou tous dispensés). */
+export type StatutAvancement = 'complete' | 'in-progress' | 'not-started' | 'not-applicable'
 
 /** Ce qu'il faut d'une ligne pour la filtrer, la chercher et la trier. */
 export interface IdentiteLigneAvancement {
@@ -79,12 +80,12 @@ export function filtrerParClasseSalle<T extends Pick<IdentiteLigneAvancement, 'c
   )
 }
 
-const RANG_STATUT: Record<StatutAvancement, number> = { 'not-started': 0, 'in-progress': 1, complete: 2 }
+const RANG_STATUT: Record<StatutAvancement, number> = { 'not-started': 0, 'in-progress': 1, complete: 2, 'not-applicable': 3 }
 
 const comparerNoms = (a: string, b: string) => a.localeCompare(b, 'fr', { numeric: true })
 
 /**
- * Ordre du tableau : statut (non commencé, en cours, complet), puis ordre du
+ * Ordre du tableau : statut (non commencé, en cours, complet, sans élève), puis ordre du
  * cursus (`levelOrder` ; les niveaux sans rang en fin, par nom), puis salle.
  * L'ordre ne dépend plus de la réponse du serveur.
  */
