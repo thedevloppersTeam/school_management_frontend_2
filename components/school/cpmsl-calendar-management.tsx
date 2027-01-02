@@ -41,6 +41,13 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { PlusIcon, CalendarOffIcon } from "lucide-react";
+import {
+  afficherJour,
+  bornesDeLAnnee,
+  jourPourChamp,
+  refusDuJour,
+  type AnneeDuCalendrier,
+} from "@/lib/calendar/saisie-jour";
 
 // Types locaux (évite l'import depuis school-data qui n'est plus utilisé)
 interface Holiday {
@@ -57,21 +64,41 @@ interface SchoolEvent {
   academicYearId: string;
 }
 
+/** Vrai si le serveur a enregistré ; faux si l'échec a déjà été annoncé. */
+type Enregistrement = Promise<boolean>;
+
+/** « Aucun jour férié » ne s'affirme que si la liste a été lue. */
+export type LectureCalendrier = "chargement" | "erreur" | "lu";
+
+/** Longueurs des colonnes de la base (`holidays.name`, `school_events.title`). */
+const NOM_FERIE_MAX = 150;
+const NOM_EVENEMENT_MAX = 200;
+
+/** Types proposés à la saisie ; le type d'un événement existant s'y ajoute. */
+const TYPES_PROPOSES: SchoolEvent["type"][] = ["ceremony", "meeting", "trip", "other"];
+
 interface CPMSLCalendarManagementProps {
+  /** Année active : ses bornes limitent les dates proposées. */
+  annee: AnneeDuCalendrier | null;
+  lecture: LectureCalendrier;
+  onRelire: () => void;
   holidays: Holiday[];
   events: SchoolEvent[];
-  onAddHoliday: (data: { name: string; date: string }) => void;
-  onEditHoliday: (id: string, data: { name: string; date: string }) => void;
+  onAddHoliday: (data: { name: string; date: string }) => Enregistrement;
+  onEditHoliday: (
+    id: string,
+    data: { name: string; date: string },
+  ) => Enregistrement;
   onDeleteHoliday: (id: string) => void;
   onAddEvent: (data: {
     title: string;
     date: string;
     type: SchoolEvent["type"];
-  }) => void;
+  }) => Enregistrement;
   onEditEvent: (
     id: string,
     data: { title: string; date: string; type: SchoolEvent["type"] },
-  ) => void;
+  ) => Enregistrement;
   onDeleteEvent: (id: string) => void;
 }
 
@@ -96,6 +123,9 @@ const TABLE_HEAD_CLASS =
 const DIALOG_INPUT_CLASS = "border-neutral-300 rounded-lg";
 
 export function CPMSLCalendarManagement({
+  annee,
+  lecture,
+  onRelire,
   holidays,
   events,
   onAddHoliday,
@@ -117,58 +147,99 @@ export function CPMSLCalendarManagement({
     type: "ceremony" as SchoolEvent["type"],
   });
 
+  // Une seule fenêtre est ouverte à la fois : un refus et un envoi en cours suffisent.
+  const [refus, setRefus] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const bornes = bornesDeLAnnee(annee);
+
+  /**
+   * Contrôle, envoie, puis ferme la fenêtre SEULEMENT si le serveur a
+   * enregistré : en cas d'échec, la saisie reste à l'écran.
+   */
+  const enregistrer = async (
+    saisie: { date: string; libelle: string },
+    envoyer: () => Enregistrement,
+    fermer: () => void,
+  ) => {
+    if (saving) return;
+    const motif = refusDuJour(saisie, annee);
+    setRefus(motif);
+    if (motif) return;
+    setSaving(true);
+    try {
+      if (await envoyer()) fermer();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Pas de fermeture pendant l'envoi : « Annuler » laisserait croire que rien
+  // n'a été enregistré.
+  const changerFenetre = (ouvrir: (open: boolean) => void) => (open: boolean) => {
+    if (!saving) ouvrir(open);
+  };
+
+  const modifierFerie = (champ: Partial<typeof holidayForm>) => {
+    setRefus(null);
+    setHolidayForm({ ...holidayForm, ...champ });
+  };
+  const modifierEvenement = (champ: Partial<typeof eventForm>) => {
+    setRefus(null);
+    setEventForm({ ...eventForm, ...champ });
+  };
+  const typesProposes =
+    editingEvent && !TYPES_PROPOSES.includes(editingEvent.type)
+      ? [...TYPES_PROPOSES, editingEvent.type]
+      : TYPES_PROPOSES;
+
   const handleOpenHolidayDialog = (holiday?: Holiday) => {
     if (holiday) {
       setEditingHoliday(holiday);
-      setHolidayForm({ name: holiday.name, date: holiday.date });
+      setHolidayForm({ name: holiday.name, date: jourPourChamp(holiday.date) });
     } else {
       setEditingHoliday(null);
       setHolidayForm({ name: "", date: "" });
     }
+    setRefus(null);
     setHolidayDialogOpen(true);
   };
 
   const handleSaveHoliday = () => {
-    if (editingHoliday) {
-      onEditHoliday(editingHoliday.id, holidayForm);
-    } else {
-      onAddHoliday(holidayForm);
-    }
-    setHolidayDialogOpen(false);
+    void enregistrer(
+      { date: holidayForm.date, libelle: holidayForm.name },
+      () =>
+        editingHoliday
+          ? onEditHoliday(editingHoliday.id, holidayForm)
+          : onAddHoliday(holidayForm),
+      () => setHolidayDialogOpen(false),
+    );
   };
 
   const handleOpenEventDialog = (event?: SchoolEvent) => {
     if (event) {
       setEditingEvent(event);
-      setEventForm({ title: event.title, date: event.date, type: event.type });
+      setEventForm({
+        title: event.title,
+        date: jourPourChamp(event.date),
+        type: event.type,
+      });
     } else {
       setEditingEvent(null);
       setEventForm({ title: "", date: "", type: "ceremony" });
     }
+    setRefus(null);
     setEventDialogOpen(true);
   };
 
   const handleSaveEvent = () => {
-    if (editingEvent) {
-      onEditEvent(editingEvent.id, eventForm);
-    } else {
-      onAddEvent(eventForm);
-    }
-    setEventDialogOpen(false);
-  };
-
-  const formatHolidayDate = (date: string) => {
-    const [month, day] = date.split("-");
-    return `${day}/${month}`;
-  };
-
-  const formatEventDate = (date: string) => {
-    const d = new Date(date);
-    return d.toLocaleDateString("fr-FR", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-    });
+    void enregistrer(
+      { date: eventForm.date, libelle: eventForm.title },
+      () =>
+        editingEvent
+          ? onEditEvent(editingEvent.id, eventForm)
+          : onAddEvent(eventForm),
+      () => setEventDialogOpen(false),
+    );
   };
 
   const getEventTypeBadge = (type: SchoolEvent["type"]) => {
@@ -192,11 +263,13 @@ export function CPMSLCalendarManagement({
               Jours fériés
             </h3>
             <p className="font-sans text-sm text-muted-foreground pl-[15px]">
-              Applicables à toutes les années scolaires (récurrents)
+              {annee
+                ? `Jours fériés de « ${annee.name} »`
+                : "Aucune année scolaire active"}
             </p>
           </div>
 
-          <Dialog open={holidayDialogOpen} onOpenChange={setHolidayDialogOpen}>
+          <Dialog open={holidayDialogOpen} onOpenChange={changerFenetre(setHolidayDialogOpen)}>
             <DialogTrigger asChild>
               <Button
                 onClick={() => handleOpenHolidayDialog()}
@@ -214,7 +287,7 @@ export function CPMSLCalendarManagement({
                     : "Ajouter un jour férié"}
                 </DialogTitle>
                 <DialogDescription className="body-base text-neutral-500">
-                  Les jours fériés sont récurrents chaque année
+                  Ce jour s’affichera dans le calendrier du tableau de bord
                 </DialogDescription>
               </DialogHeader>
 
@@ -224,14 +297,17 @@ export function CPMSLCalendarManagement({
                     htmlFor="holiday-date"
                     className="label-ui text-neutral-900"
                   >
-                    Date (JJ/MM)
+                    Date
                   </Label>
                   <Input
                     id="holiday-date"
-                    placeholder="Ex: 01/01"
+                    aria-describedby={refus ? REFUS_ID : undefined}
+                    type="date"
+                    min={bornes?.min}
+                    max={bornes?.max}
                     value={holidayForm.date}
                     onChange={(e) =>
-                      setHolidayForm({ ...holidayForm, date: e.target.value })
+                      modifierFerie({ date: e.target.value })
                     }
                     className={DIALOG_INPUT_CLASS}
                   />
@@ -245,28 +321,33 @@ export function CPMSLCalendarManagement({
                   </Label>
                   <Input
                     id="holiday-name"
+                    maxLength={NOM_FERIE_MAX}
+                    aria-describedby={refus ? REFUS_ID : undefined}
                     value={holidayForm.name}
                     onChange={(e) =>
-                      setHolidayForm({ ...holidayForm, name: e.target.value })
+                      modifierFerie({ name: e.target.value })
                     }
                     className={DIALOG_INPUT_CLASS}
                   />
                 </div>
+                <RefusSaisie message={refus} />
               </div>
 
               <DialogFooter>
                 <Button
                   variant="outline"
                   onClick={() => setHolidayDialogOpen(false)}
+                  disabled={saving}
                   className="border-neutral-300 text-neutral-600 rounded-lg"
                 >
                   Annuler
                 </Button>
                 <Button
                   onClick={handleSaveHoliday}
+                  disabled={saving}
                   className="bg-primary-500 hover:bg-primary-600 text-white rounded-lg"
                 >
-                  Enregistrer
+                  {saving ? "Enregistrement…" : "Enregistrer"}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -274,7 +355,9 @@ export function CPMSLCalendarManagement({
         </div>
 
         <div className="p-6">
-          {holidays.length === 0 ? (
+          {lecture !== "lu" ? (
+            <LectureEnAttente lecture={lecture} onRelire={onRelire} />
+          ) : holidays.length === 0 ? (
             <EmptyState
               icon={
                 <CalendarOffIcon
@@ -283,7 +366,7 @@ export function CPMSLCalendarManagement({
                 />
               }
               title="Aucun jour férié"
-              description="Ajoutez les jours fériés récurrents (Nouvel An, fêtes nationales, etc.)"
+              description="Ajoutez les jours fériés de l’année (Jour de l’An, fêtes nationales, etc.)"
               action={
                 <Button
                   onClick={() => handleOpenHolidayDialog()}
@@ -313,15 +396,7 @@ export function CPMSLCalendarManagement({
                       className="hover:bg-muted"
                     >
                       <TableCell className="font-medium">
-                        <div className="flex items-center gap-2">
-                          {formatHolidayDate(holiday.date)}
-                          <Badge
-                            variant="outline"
-                            className="font-sans text-xs font-medium bg-muted text-muted-foreground border-border"
-                          >
-                            Annuel
-                          </Badge>
-                        </div>
+                        {afficherJour(holiday.date)}
                       </TableCell>
                       <TableCell>{holiday.name}</TableCell>
                       <TableCell className="text-center">
@@ -389,7 +464,7 @@ export function CPMSLCalendarManagement({
             </p>
           </div>
 
-          <Dialog open={eventDialogOpen} onOpenChange={setEventDialogOpen}>
+          <Dialog open={eventDialogOpen} onOpenChange={changerFenetre(setEventDialogOpen)}>
             <DialogTrigger asChild>
               <Button
                 onClick={() => handleOpenEventDialog()}
@@ -422,10 +497,13 @@ export function CPMSLCalendarManagement({
                   </Label>
                   <Input
                     id="event-date"
+                    aria-describedby={refus ? REFUS_ID : undefined}
                     type="date"
+                    min={bornes?.min}
+                    max={bornes?.max}
                     value={eventForm.date}
                     onChange={(e) =>
-                      setEventForm({ ...eventForm, date: e.target.value })
+                      modifierEvenement({ date: e.target.value })
                     }
                     className={DIALOG_INPUT_CLASS}
                   />
@@ -439,9 +517,11 @@ export function CPMSLCalendarManagement({
                   </Label>
                   <Input
                     id="event-title"
+                    maxLength={NOM_EVENEMENT_MAX}
+                    aria-describedby={refus ? REFUS_ID : undefined}
                     value={eventForm.title}
                     onChange={(e) =>
-                      setEventForm({ ...eventForm, title: e.target.value })
+                      modifierEvenement({ title: e.target.value })
                     }
                     className={DIALOG_INPUT_CLASS}
                   />
@@ -456,7 +536,7 @@ export function CPMSLCalendarManagement({
                   <Select
                     value={eventForm.type}
                     onValueChange={(value: SchoolEvent["type"]) =>
-                      setEventForm({ ...eventForm, type: value })
+                      modifierEvenement({ type: value })
                     }
                   >
                     <SelectTrigger
@@ -466,28 +546,32 @@ export function CPMSLCalendarManagement({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="ceremony">Cérémonie</SelectItem>
-                      <SelectItem value="meeting">Réunion</SelectItem>
-                      <SelectItem value="trip">Sortie</SelectItem>
-                      <SelectItem value="other">Autre</SelectItem>
+                      {typesProposes.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {EVENT_TYPE_CONFIG[type].label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
+                <RefusSaisie message={refus} />
               </div>
 
               <DialogFooter>
                 <Button
                   variant="outline"
                   onClick={() => setEventDialogOpen(false)}
+                  disabled={saving}
                   className="border-neutral-300 text-neutral-600 rounded-lg"
                 >
                   Annuler
                 </Button>
                 <Button
                   onClick={handleSaveEvent}
+                  disabled={saving}
                   className="bg-primary-500 hover:bg-primary-600 text-white rounded-lg"
                 >
-                  Enregistrer
+                  {saving ? "Enregistrement…" : "Enregistrer"}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -495,7 +579,9 @@ export function CPMSLCalendarManagement({
         </div>
 
         <div className="p-6">
-          {events.length === 0 ? (
+          {lecture !== "lu" ? (
+            <LectureEnAttente lecture={lecture} onRelire={onRelire} />
+          ) : events.length === 0 ? (
             <EmptyState
               icon={
                 <CalendarOffIcon
@@ -504,7 +590,7 @@ export function CPMSLCalendarManagement({
                 />
               }
               title="Aucun événement"
-              description="Ajoutez les événements de l'année scolaire (rentrée, examens, sorties, etc.)"
+              description="Ajoutez les événements de l'année scolaire (rentrée, réunions, sorties, etc.)"
               action={
                 <Button
                   onClick={() => handleOpenEventDialog()}
@@ -532,7 +618,7 @@ export function CPMSLCalendarManagement({
                   {events.map((event) => (
                     <TableRow key={event.id} className="hover:bg-muted">
                       <TableCell className="font-medium">
-                        {formatEventDate(event.date)}
+                        {afficherJour(event.date)}
                       </TableCell>
                       <TableCell>{event.title}</TableCell>
                       <TableCell>{getEventTypeBadge(event.type)}</TableCell>
@@ -589,6 +675,47 @@ export function CPMSLCalendarManagement({
         </div>
       </div>
     </div>
+  );
+}
+
+// ─── Liste en cours de lecture, ou non lue ────────────────────────────────
+function LectureEnAttente({
+  lecture,
+  onRelire,
+}: {
+  lecture: LectureCalendrier;
+  onRelire: () => void;
+}) {
+  if (lecture === "chargement") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Chargement…
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <p className="text-error-ink">La liste n’a pas pu être lue.</p>
+      <Button variant="outline" size="sm" onClick={onRelire}>
+        Relire la liste
+      </Button>
+    </div>
+  );
+}
+
+const REFUS_ID = "calendrier-refus";
+
+// ─── Motif de refus d'une saisie, dans la fenêtre ──────────────────────────
+function RefusSaisie({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <p
+      id={REFUS_ID}
+      role="alert"
+      className="rounded-md border border-error-border bg-error-soft p-3 text-sm text-error-ink"
+    >
+      {message}
+    </p>
   );
 }
 

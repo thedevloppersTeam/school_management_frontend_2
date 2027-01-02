@@ -40,7 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
 import { CPMSLSchoolInfoForm } from "@/components/school/cpmsl-school-info-form"
-import { CPMSLCalendarManagement } from "@/components/school/cpmsl-calendar-management"
+import { CPMSLCalendarManagement, type LectureCalendrier } from "@/components/school/cpmsl-calendar-management"
 import { FilieresTab } from "@/components/school/filieres-tab"
 
 import {
@@ -275,7 +275,7 @@ function useSchoolSettings() {
   const [loadingAttitudes, setLoadingAttitudes] = useState(false)
   const [attitudesLoaded, setAttitudesLoaded] = useState(false)
   const [calendarLoaded, setCalendarLoaded] = useState(false)
-  const [loadingCalendar, setLoadingCalendar] = useState(false)
+  const [lectureCalendrier, setLectureCalendrier] = useState<LectureCalendrier>("chargement")
   const [currentYearId, setCurrentYearId] = useState<string | null>(null)
   const { activeYear } = useAcademicYearContext()
   const [activeTab, setActiveTab] = useState("general")
@@ -370,8 +370,8 @@ function useSchoolSettings() {
    * toasts de succes et un tableau qui se remplissait, et tout disparaissait au
    * rechargement.
    */
-  const loadCalendar = useCallback(async (yearId: string) => {
-    setLoadingCalendar(true)
+  const loadCalendar = useCallback(async (yearId: string): Promise<boolean> => {
+    setLectureCalendrier("chargement")
     try {
       const [h, e] = await Promise.all([
         apiFetch<Holiday[]>(`/api/academic-years/${yearId}/holidays`),
@@ -379,14 +379,16 @@ function useSchoolSettings() {
       ])
       setHolidays(Array.isArray(h) ? h : [])
       setEvents(Array.isArray(e) ? e : [])
+      setLectureCalendrier("lu")
+      return true
     } catch (err) {
       toast({
         title: "Erreur",
         description: toMessage(err, "lors du chargement du calendrier"),
         variant: "destructive",
       })
-    } finally {
-      setLoadingCalendar(false)
+      setLectureCalendrier("erreur")
+      return false
     }
   }, [toast])
 
@@ -497,19 +499,26 @@ function useSchoolSettings() {
     run: () => Promise<unknown>,
     successTitle: string,
     context: string,
-  ) => {
+  ): Promise<boolean> => {
     const yearId = requireYear()
-    if (!yearId) return
+    if (!yearId) return false
     try {
       await run()
-      await loadCalendar(yearId)
-      toast({ title: successTitle })
+      const relu = await loadCalendar(yearId)
+      toast({
+        title: successTitle,
+        description: relu
+          ? undefined
+          : "L'enregistrement est fait, mais la liste n'a pas pu être relue. Ne recommencez pas la saisie : relisez la liste.",
+      })
+      return true
     } catch (err) {
       toast({
         title: "Erreur",
         description: toMessage(err, context),
         variant: "destructive",
       })
+      return false
     }
   }
 
@@ -517,6 +526,7 @@ function useSchoolSettings() {
     calendarWrite(
       () => apiFetch(`/api/academic-years/${currentYearId}/holidays/create`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(d),
       }),
       "Jour férié ajouté",
@@ -527,6 +537,7 @@ function useSchoolSettings() {
     calendarWrite(
       () => apiFetch(`/api/academic-years/holidays/update/${id}`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(d),
       }),
       "Jour férié modifié",
@@ -544,6 +555,7 @@ function useSchoolSettings() {
     calendarWrite(
       () => apiFetch(`/api/academic-years/${currentYearId}/events/create`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(d),
       }),
       "Événement ajouté",
@@ -554,6 +566,7 @@ function useSchoolSettings() {
     calendarWrite(
       () => apiFetch(`/api/academic-years/events/update/${id}`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(d),
       }),
       "Événement modifié",
@@ -960,6 +973,7 @@ function useSchoolSettings() {
   return {
     activeTab, setActiveTab,
     schoolInfo, loadingSchoolInfo, handleSaveSchoolInfo,
+    lectureCalendrier, loadCalendar,
     holidays, events, handleAddHoliday, handleEditHoliday, handleDeleteHoliday, handleAddEvent, handleEditEvent, handleDeleteEvent,
     loadingRef, rubrics, subjects, expandedSubjects, toggleExpand, loadReferentiel,
     openCreateRubric, openEditRubric, openCreateSubject, openEditSubject, openCreateSection, openEditSection,
@@ -2099,6 +2113,7 @@ function ClassModal({ open, onOpenChange, form, onChange, editing, submitting, o
 
 export default function SchoolSettingsPage() {
   const s = useSchoolSettings()
+  const { activeYear, loading: yearLoading } = useAcademicYearContext()
   const [catalogImportOpen, setCatalogImportOpen] = useState(false)
 
   return (
@@ -2129,6 +2144,9 @@ export default function SchoolSettingsPage() {
 
         <TabsContent value="calendar" className="space-y-6">
           <CPMSLCalendarManagement
+            annee={activeYear}
+            lecture={activeYear ? s.lectureCalendrier : yearLoading ? "chargement" : "lu"}
+            onRelire={() => { if (activeYear) void s.loadCalendar(activeYear.id) }}
             holidays={s.holidays}
             events={s.events}
             onAddHoliday={s.handleAddHoliday}
