@@ -246,14 +246,17 @@ export type StudentAuditAction =
   // ancienneDate? } (ancienneDate pour une correction seulement).
   | 'STUDENT_PHOTO_ADDED'
   | 'STUDENT_PHOTO_CORRECTED'
+  // Note supprimée par la saisie (lot ID-S), à toute étape.
+  | 'GRADE_DELETED'
 
-/** Libellés d'affichage. Seule ASSIGNMENT_CORRECTED est écrite à ce jour. */
+/** Libellés d'affichage, aussi utilisés par le filtre « Action » du journal. */
 export const AUDIT_ACTION_LABELS: Record<StudentAuditAction, string> = {
   ENROLLMENT_CREATED:            'Inscription créée',
   ASSIGNMENT_CORRECTED:          "Correction d'affectation",
   ENROLLMENT_TRANSFERRED:        'Transfert',
   STUDENT_PROMOTED:              'Passage de classe',
-  GRADE_CORRECTED_AFTER_CLOSURE: 'Note corrigée après clôture',
+  GRADE_CORRECTED_AFTER_CLOSURE: 'Note ajoutée ou modifiée après clôture',
+  GRADE_DELETED:                 'Note supprimée',
   BULLETIN_REGENERATED:          'Bulletin régénéré',
   ENROLLMENT_DEACTIVATED:        'Inscription désactivée',
   ENROLLMENT_REACTIVATED:        'Inscription réactivée',
@@ -287,6 +290,18 @@ export interface AssignmentCorrectedDetails {
   bulletinsNoLongerReproducible?: Array<{ stepName: string; version: number }>
   /** STUDENT_PHOTO_CORRECTED : date d'envoi de la photo remplacée (ISO 8601). */
   ancienneDate?:    string
+  // GRADE_CORRECTED_AFTER_CLOSURE et GRADE_DELETED : valeurs en chaînes
+  // décimales, libellés au moment du geste. Les suppressions d'avant le
+  // 2027-01-02 n'ont pas de libellés.
+  /** Note remplacée ; null si la case était vide (ajout). */
+  avant?:           string | null
+  apres?:           string
+  /** GRADE_DELETED : note supprimée. */
+  valeur?:          string
+  bareme?:          string | null
+  matiere?:         string
+  sousMatiere?:     string | null
+  etape?:           string
 }
 
 export interface StudentAuditLogRow {
