@@ -205,8 +205,11 @@ function simulate(r: TRoom, stepId: string, scope: Scope): RoomResults {
 // ── Faux fetch : les deux chemins lisent les MÊMES données ──────────────────
 
 let current: TRoom
+let sexe: string | null = null
 let resultsOverride: ((stepId: string, scope: string | null) => RoomResults) | null = null
 const calls = { results: 0, grades: 0 }
+/** Chemins /api/students/… lus (identité). */
+const identites: string[] = []
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const realFetch = globalThis.fetch
 
@@ -221,7 +224,12 @@ beforeAll(() => {
       return json(simulate(r, q.get('stepId')!, (scope as Scope) ?? 'common'))
     }
     let m: RegExpMatchArray | null
-    if ((m = p.match(/^\/api\/students\/(.+)$/))) return json({ user: { firstname: 'Test', lastname: `ELEVE-${m[1]}` }, studentCode: `T-${m[1]}`, nisu: '' })
+    // L'ancien calcul lit le profil complet, le bulletin sa lecture propre. Un sexe
+    // est renvoyé par les deux : même alors, le bulletin ne doit pas l'imprimer.
+    if ((m = p.match(/^\/api\/students\/([^/]+)(\/bulletin)?$/))) {
+      identites.push(p)
+      return json({ user: { firstname: 'Test', lastname: `ELEVE-${m[1]}`, ...(sexe && { gender: sexe }) }, studentCode: `T-${m[1]}`, nisu: '' })
+    }
     if (p === '/api/class-subjects') {
       return json(r.classSubjects.map((cs) => ({
         id: cs.id, subjectId: `sub-${cs.id}`, classSessionId: r.id, coefficientOverride: null, maxScoreOverride: null, trackId: cs.trackId ?? null,
@@ -252,6 +260,8 @@ beforeEach(() => {
   resultsOverride = null
   calls.results = 0
   calls.grades = 0
+  identites.length = 0
+  sexe = null
 })
 
 const params = (r: TRoom, enrollmentId: string, studentId: string, extra: Record<string, unknown> = {}) => ({
@@ -369,6 +379,20 @@ describe('L3 — classe d\'examen marquée (option 1, D2)', () => {
     ])
     expect(calculateRubriqueTotals(d.rubrique1)).toEqual({ note: 240, coeff: 300 })
     expect(d.moyenneGenerale).toBe('5.60') // formatAverage(annual du service), aucun calcul client
+  })
+})
+
+// ── Identité : jamais le sexe (MPE-13) ───────────────────────────────────────
+
+describe('MPE-13 — le sexe ne s’imprime pas sur le bulletin', () => {
+  it.each(['common', 'exam'] as const)('portée %s : ligne « Sexe » à « — », profil complet jamais lu', async (scope) => {
+    sexe = 'FEMALE'
+    current = room(`salle-sexe-${scope}`)
+    const data = await buildBulletinData(params(current, 'e1', 's1', { scope }))
+    expect(data.sexe).toBe('—')
+    expect(JSON.stringify(data)).not.toMatch(/FEMALE|MALE/)
+    expect(data).toMatchObject({ prenoms: 'Test', nom: 'ELEVE-s1', code: 'T-s1' })
+    expect(identites).toEqual(['/api/students/s1/bulletin'])
   })
 })
 

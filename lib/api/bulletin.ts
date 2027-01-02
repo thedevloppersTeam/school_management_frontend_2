@@ -49,7 +49,6 @@ type StudentPayload = {
   user?: {
     firstname?: string | null
     lastname?: string | null
-    gender?: string | null
     birth_date?: string | null
     birthDate?: string | null
     profilePhoto?: string | null
@@ -381,7 +380,8 @@ export async function buildBulletinData(params: {
     academicYear,
     stepResults,
   ] = await Promise.all([
-    apiFetch<StudentPayload>(`/api/students/${studentId}`),
+    // Lecture propre au bulletin : sans le sexe (MPE-13), jamais le profil complet.
+    apiFetch<StudentPayload>(`/api/students/${studentId}/bulletin`),
     safeFetch<unknown>(`/api/behaviors?enrollmentId=${enrollmentId}&stepId=${stepId}`, null),
     safeFetch<unknown>(`/api/attitudes?academicYearId=${yearId}`, []),
     safeFetch<SchoolInfoPayload | null>('/api/school-info', null),
@@ -435,7 +435,8 @@ export async function buildBulletinData(params: {
   return {
     prenoms:       student?.user?.firstname ?? '',
     nom:           student?.user?.lastname  ?? '',
-    sexe:          student?.user?.gender    ?? '—',
+    // Le sexe n'entre jamais dans les données du bulletin (décision du 2026-09-13, MPE-13).
+    sexe:          '—',
     niveau:        normalizeBulletinLevel(className),
     // Filière = le vrai track de l'inscription (SVT, SES…), avec repli sur le
     // champ hérité si absent.

@@ -71,7 +71,8 @@ beforeAll(() => {
     const p = url.pathname, q = url.searchParams
     appels.push(`${p}${url.search}`)
     if (p === '/api/results') return json(results())
-    if (p === `/api/students/${STUDENT}`) {
+    // Relevé : profil ; bulletin : lecture propre, sans le sexe (MPE-13).
+    if (p === `/api/students/${STUDENT}` || p === `/api/students/${STUDENT}/bulletin`) {
       return json({
         id: STUDENT, studentCode: 'T-1', nisu: '',
         user: { firstname: 'Alpha', lastname: 'Essai-Fictif', birthDate: '2010-12-31T00:00:00.000Z', profilePhoto: sc.profilePhoto },
