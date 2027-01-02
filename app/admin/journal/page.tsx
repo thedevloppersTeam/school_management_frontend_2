@@ -145,7 +145,7 @@ export default function JournalPage() {
             Journal
           </h1>
           <p className="text-sm text-muted-foreground">
-            Mouvements enregistrés sur les inscriptions, toutes années confondues.
+            Mouvements enregistrés sur les élèves, les inscriptions et les notes, toutes années confondues.
           </p>
         </div>
 
