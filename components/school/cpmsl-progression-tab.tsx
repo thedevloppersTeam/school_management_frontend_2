@@ -1,7 +1,6 @@
 "use client"
 
-import { clientFetch as apiFetch } from '@/lib/client-fetch'
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef, useId } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -30,19 +29,33 @@ import {
   CheckCircle2Icon,
   CircleDashedIcon,
 } from "lucide-react"
-import type { AcademicYearStep, ClassSession } from "@/lib/api/dashboard"
-import { fetchClassSubjects, fetchEnrollments } from "@/lib/api/grades"
+import { type AcademicYearStep, type ClassSession } from "@/lib/api/dashboard"
+import { libelleClasseSalle } from "@/lib/classes/labels"
+import { SELECTION_VIDE, type SelectionClasseSalle } from "@/lib/classes/selection"
+import {
+  comparerLignesAvancement,
+  filtrerParClasseSalle,
+  ligneCorrespondRecherche,
+  type IdentiteLigneAvancement,
+  type StatutAvancement,
+} from "@/lib/classes/avancement"
+import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
+import { avancementDeLaSalle, fetchAvancementSaisie, pourcentageSaisi } from "@/lib/api/avancement-saisie"
+import { toMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface ClassProgress {
   sessionId: string
-  className: string
-  totalExpected: number   // enrollments × class-subjects
-  totalEntered: number    // grades effectivement saisies
+  classeId: string             // ClassType.id, pour le filtre Classe
+  levelOrder: number | null    // rang dans le cursus, pour le tri
+  classTypeName: string   // la CLASSE, ex. « 1e AF »
+  salleLabel: string      // la SALLE, ex. « A » — jamais une filiere
+  totalExpected: number   // paires (élève, matière) attendues
+  totalEntered: number    // paires sans case manquante
   pct: number             // 0-100
-  status: 'complete' | 'in-progress' | 'not-started'
+  status: StatutAvancement
 }
 
 interface CPMSLProgressionTabProps {
@@ -54,10 +67,35 @@ interface CPMSLProgressionTabProps {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function sessionLabel(s: ClassSession): string {
-  const { classType, letter, track } = s.class
-  const base = `${classType.name} ${letter}`
-  return track ? `${base} — ${track.code}` : base
+/**
+ * Les champs d'identite d'une ligne, en un seul point.
+ *
+ * Plus de chaine fusionnee « 1e AF A », meme comme cle de recherche : la
+ * recherche compare la classe et la salle separement (lib/classes/avancement.ts ;
+ * DESIGN.md, « Pages de notes »). Ce qui s'affiche, ce sont `classTypeName` et
+ * `salleLabel`, deux colonnes distinctes.
+ */
+function identiteClasse(s: ClassSession) {
+  const { classe, salle } = libelleClasseSalle(s)
+  const rang = s.class.classType.levelOrder
+  return {
+    classeId: s.class.classType.id,
+    levelOrder: typeof rang === "number" ? rang : null,
+    classTypeName: classe,
+    salleLabel: salle,
+  }
+}
+
+/** Vue d'une ligne pour le filtre, la recherche et le tri (lib/classes/avancement.ts). */
+function versIdentite(c: ClassProgress): IdentiteLigneAvancement {
+  return {
+    sessionId: c.sessionId,
+    classeId: c.classeId,
+    classe: c.classTypeName,
+    salle: c.salleLabel,
+    levelOrder: c.levelOrder,
+    status: c.status,
+  }
 }
 
 
@@ -72,107 +110,77 @@ export function CPMSLProgressionTab({
   const [selectedStep, setSelectedStep]         = useState("")
   const [classProgress, setClassProgress]       = useState<ClassProgress[]>([])
   const [loading, setLoading]                   = useState(false)
+  const [erreur, setErreur]                     = useState<string | null>(null)
   const [searchQuery, setSearchQuery]           = useState("")
+  // Filtre Classe puis Salle (T8, D3-b), LOCAL à l'onglet : en mode filtre,
+  // « Toutes » vaut null, et la sélection partagée de Saisie ne doit pas s'en
+  // trouver effacée. Le bouton « Saisir » positionne la sélection partagée.
+  const [filtre, setFiltre] = useState<SelectionClasseSalle>(SELECTION_VIDE)
+  const idEtape = useId()
+
+  // Jeton : seul le calcul de la DERNIÈRE étape demandée est appliqué. Sans
+  // lui, deux étapes choisies vite pouvaient afficher les chiffres de la première.
+  const dernierCalcul = useRef(0)
 
   // ── Chargement ───────────────────────────────────────────────────────────────
   const loadProgress = useCallback(async (stepId: string) => {
     if (!stepId || sessions.length === 0) return
+    dernierCalcul.current += 1
+    const jeton = dernierCalcul.current
     setLoading(true)
     setClassProgress([])
+    setErreur(null)
 
     try {
-      const results = await Promise.all(
-        sessions.map(async (session): Promise<ClassProgress> => {
-          try {
-            // 1. Matières assignées + inscriptions en parallèle
-            const [classSubjects, enrollments] = await Promise.all([
-              fetchClassSubjects(session.id),
-              fetchEnrollments(session.id),
-            ])
-
-            if (classSubjects.length === 0 || enrollments.length === 0) {
-              return {
-                sessionId: session.id,
-                className: sessionLabel(session),
-                totalExpected: 0,
-                totalEntered: 0,
-                pct: 0,
-                status: 'not-started',
-              }
-            }
-
-            // 2. Compter les notes saisies pour chaque matière
-            const gradesCounts = await Promise.all(
-              classSubjects.map(async (cs) => {
-                try {
-                  const grades = await apiFetch<Array<{ id: string }>>(
-                    `/api/grades/class-subject/${cs.id}/step/${stepId}`
-                  )
-                  return grades.length
-                } catch {
-                  return 0
-                }
-              })
-            )
-
-            const totalEntered  = gradesCounts.reduce((s, v) => s + v, 0)
-            const totalExpected = classSubjects.length * enrollments.length
-            const pct = totalExpected > 0
-              ? Math.round((totalEntered / totalExpected) * 100)
-              : 0
-
-            const status: ClassProgress['status'] =
-              pct === 100 ? 'complete' :
-              pct > 0     ? 'in-progress' :
-              'not-started'
-
-            return {
-              sessionId:     session.id,
-              className:     sessionLabel(session),
-              totalExpected,
-              totalEntered,
-              pct,
-              status,
-            }
-          } catch {
-            return {
-              sessionId: session.id,
-              className: sessionLabel(session),
-              totalExpected: 0,
-              totalEntered:  0,
-              pct:           0,
-              status:        'not-started',
-            }
-          }
-        })
-      )
-
-      // Trier : complètes en bas, non-commencées en haut
-      results.sort((a, b) => {
-        const order = { 'not-started': 0, 'in-progress': 1, 'complete': 2 }
-        return order[a.status] - order[b.status]
+      // Notes attendues et saisies : calculées par le serveur, comme à la clôture.
+      const avancements = await fetchAvancementSaisie(yearId, stepId)
+      const results = sessions.map((session): ClassProgress => {
+        const { attendues, saisies, statut } = avancementDeLaSalle(avancements, session.id)
+        return {
+          sessionId: session.id,
+          ...identiteClasse(session),
+          totalExpected: attendues,
+          totalEntered: saisies,
+          pct: pourcentageSaisi(saisies, attendues),
+          status: statut,
+        }
       })
+
+      if (jeton !== dernierCalcul.current) return
+
+      // Trier : non commencées en haut, complètes en bas ; à statut égal,
+      // ordre du cursus puis salle. Plus d'ordre dépendant du serveur.
+      results.sort((a, b) => comparerLignesAvancement(versIdentite(a), versIdentite(b)))
 
       setClassProgress(results)
     } catch (err) {
-      console.error('[progression] erreur:', err)
+      if (jeton !== dernierCalcul.current) return
+      setErreur(toMessage(err))
     } finally {
-      setLoading(false)
+      if (jeton === dernierCalcul.current) setLoading(false)
     }
-  }, [sessions])
+  }, [sessions, yearId])
 
   useEffect(() => {
     if (selectedStep) loadProgress(selectedStep)
     else setClassProgress([])
   }, [selectedStep, loadProgress])
 
-  // ── KPIs globaux ─────────────────────────────────────────────────────────────
-  const totalExpected = classProgress.reduce((s, c) => s + c.totalExpected, 0)
-  const totalEntered  = classProgress.reduce((s, c) => s + c.totalEntered,  0)
-  const globalPct     = totalExpected > 0 ? Math.round((totalEntered / totalExpected) * 100) : 0
-  const complete      = classProgress.filter(c => c.status === 'complete').length
-  const inProgress    = classProgress.filter(c => c.status === 'in-progress').length
-  const notStarted    = classProgress.filter(c => c.status === 'not-started').length
+  // ── Filtre Classe / Salle (T8) ───────────────────────────────────────────────
+  // Sur les lignes déjà calculées : aucune requête. Les statistiques suivent ce
+  // filtre ; la recherche texte, plus bas, ne réduit que le tableau.
+  const lignesFiltrees = useMemo(
+    () => filtrerParClasseSalle(classProgress, filtre),
+    [classProgress, filtre],
+  )
+
+  // ── KPIs (suivent le filtre Classe / Salle, pas la recherche) ────────────────
+  const totalExpected = lignesFiltrees.reduce((s, c) => s + c.totalExpected, 0)
+  const totalEntered  = lignesFiltrees.reduce((s, c) => s + c.totalEntered,  0)
+  const globalPct     = pourcentageSaisi(totalEntered, totalExpected)
+  const complete      = lignesFiltrees.filter(c => c.status === 'complete').length
+  const inProgress    = lignesFiltrees.filter(c => c.status === 'in-progress').length
+  const notStarted    = lignesFiltrees.filter(c => c.status === 'not-started').length
 
   // ── Semantic progress color class ─────────────────────────────────────────
   const progressTextClass = (pct: number) =>
@@ -202,6 +210,9 @@ export function CPMSLProgressionTab({
         </Badge>
       )
     }
+    if (status === 'not-applicable') {
+      return <Badge variant="outline" className="text-muted-foreground">Aucun élève</Badge>
+    }
     return (
       <Badge variant="secondary">
         <AlertCircleIcon className="mr-1 h-3 w-3" />
@@ -211,11 +222,12 @@ export function CPMSLProgressionTab({
   }
 
   // ── Filtered classes (search) ─────────────────────────────────────────────
-  const filteredProgress = useMemo(() => {
-    if (!searchQuery.trim()) return classProgress
-    const q = searchQuery.toLowerCase()
-    return classProgress.filter(c => c.className.toLowerCase().includes(q))
-  }, [classProgress, searchQuery])
+  // Recherche sur la classe et la salle SÉPARÉMENT (T9), sans libellé fusionné ;
+  // un seul caractère ne compare que la salle (lib/classes/avancement.ts).
+  const filteredProgress = useMemo(
+    () => lignesFiltrees.filter(c => ligneCorrespondRecherche(searchQuery, versIdentite(c))),
+    [lignesFiltrees, searchQuery],
+  )
 
   // ── Rendu ─────────────────────────────────────────────────────────────────
   return (
@@ -224,20 +236,36 @@ export function CPMSLProgressionTab({
       <Card className="border bg-card shadow-sm">
         <CardHeader className="pb-3">
           <CardTitle className="text-base font-semibold">Sélection d&apos;une étape</CardTitle>
-          <CardDescription>Voir l&apos;avancement de la saisie pour une étape donnée</CardDescription>
+          <CardDescription>
+            Voir l&apos;avancement de la saisie pour une étape donnée, toutes classes ou filtré par classe et salle
+          </CardDescription>
         </CardHeader>
         <Separator />
         <CardContent className="p-4">
-          <Select value={selectedStep} onValueChange={setSelectedStep}>
-            <SelectTrigger className="max-w-sm">
-              <SelectValue placeholder="Choisir une étape" />
-            </SelectTrigger>
-            <SelectContent>
-              {steps.map(s => (
-                <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:max-w-3xl">
+            <div className="space-y-1.5">
+              <label htmlFor={idEtape} className="text-xs font-medium text-muted-foreground">Étape</label>
+              <Select value={selectedStep} onValueChange={setSelectedStep}>
+                <SelectTrigger id={idEtape}>
+                  <SelectValue placeholder="Choisir une étape" />
+                </SelectTrigger>
+                <SelectContent>
+                  {steps.map(s => (
+                    <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Filtre Classe puis Salle (T8) : « Toutes » par défaut, salle
+                unique non préremplie, local à l'onglet. */}
+            <ClasseSalleSelect
+              mode="filtre"
+              sessions={sessions}
+              value={filtre}
+              onChange={setFiltre}
+            />
+          </div>
         </CardContent>
       </Card>
 
@@ -267,6 +295,16 @@ export function CPMSLProgressionTab({
           </div>
           <Skeleton className="h-96 w-full rounded-xl" />
         </div>
+      )}
+
+      {/* Lecture en échec : jamais des zéros à la place d'une panne */}
+      {selectedStep && !loading && erreur && (
+        <Card className="border bg-card shadow-sm">
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-16">
+            <p role="alert" className="max-w-prose text-center text-sm text-error-ink">{erreur}</p>
+            <Button variant="outline" onClick={() => loadProgress(selectedStep)}>Réessayer</Button>
+          </CardContent>
+        </Card>
       )}
 
       {/* Contenu */}
@@ -330,9 +368,9 @@ export function CPMSLProgressionTab({
             <CardHeader className="pb-3">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <CardTitle className="text-base font-semibold">Détail par classe</CardTitle>
+                  <CardTitle className="text-base font-semibold">Détail par salle</CardTitle>
                   <CardDescription>
-                    {filteredProgress.length} classe{filteredProgress.length > 1 ? 's' : ''}
+                    {filteredProgress.length} salle{filteredProgress.length > 1 ? 's' : ''}
                     {searchQuery && ` — recherche : "${searchQuery}"`}
                   </CardDescription>
                 </div>
@@ -346,7 +384,7 @@ export function CPMSLProgressionTab({
               <div className="relative max-w-md">
                 <SearchIcon className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
-                  placeholder="Rechercher une classe..."
+                  placeholder="Rechercher une classe ou une salle…"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   className="pl-9"
@@ -363,10 +401,10 @@ export function CPMSLProgressionTab({
                     <InboxIcon className="h-7 w-7 text-muted-foreground" />
                   </div>
                   <h2 className="mt-4 text-base font-semibold text-foreground">
-                    Aucune classe trouvée
+                    Aucune salle trouvée
                   </h2>
                   <p className="mt-1 max-w-prose text-sm text-muted-foreground">
-                    Modifiez vos critères de recherche.
+                    Modifiez la recherche ou le filtre Classe et Salle.
                   </p>
                 </div>
               ) : (
@@ -374,6 +412,7 @@ export function CPMSLProgressionTab({
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="pl-6 font-semibold">Classe</TableHead>
+                      <TableHead className="font-semibold">Salle</TableHead>
                       <TableHead className="min-w-[220px] font-semibold">Progression</TableHead>
                       <TableHead className="font-semibold">%</TableHead>
                       <TableHead className="font-semibold">Notes</TableHead>
@@ -385,7 +424,16 @@ export function CPMSLProgressionTab({
                     {filteredProgress.map(cp => (
                       <TableRow key={cp.sessionId}>
                         <TableCell className="pl-6 font-medium text-foreground">
-                          {cp.className}
+                          {cp.classTypeName || <span className="italic text-muted-foreground">Sans classe</span>}
+                        </TableCell>
+                        <TableCell>
+                          {cp.salleLabel ? (
+                            <span className="inline-flex items-center justify-center rounded-md bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                              {cp.salleLabel}
+                            </span>
+                          ) : (
+                            <span className="text-xs italic text-muted-foreground">—</span>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Progress
@@ -405,7 +453,7 @@ export function CPMSLProgressionTab({
                           {renderStatusBadge(cp.status)}
                         </TableCell>
                         <TableCell className="pr-6 text-right">
-                          {cp.status !== 'complete' && onNavigateToSaisie && (
+                          {cp.status !== 'complete' && cp.status !== 'not-applicable' && onNavigateToSaisie && (
                             <Button
                               variant="ghost"
                               size="sm"

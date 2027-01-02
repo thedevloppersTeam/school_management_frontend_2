@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react"
 import { useToast } from "@/components/ui/use-toast"
-import { clientFetch as apiFetch } from "@/lib/client-fetch"
+import { ApiError, clientFetch as apiFetch } from "@/lib/client-fetch"
 import { parseDecimal } from "@/lib/decimal"
-import { toMessage } from "@/lib/errors"
+import { toMessage, messageForCode } from "@/lib/errors"
+import { useAcademicYearContext } from "@/lib/contexts/academic-year-context"
 import { cn } from "@/lib/utils"
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -39,7 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
 import { CPMSLSchoolInfoForm } from "@/components/school/cpmsl-school-info-form"
-import { CPMSLCalendarManagement } from "@/components/school/cpmsl-calendar-management"
+import { CPMSLCalendarManagement, type LectureCalendrier } from "@/components/school/cpmsl-calendar-management"
 import { FilieresTab } from "@/components/school/filieres-tab"
 
 import {
@@ -61,12 +62,30 @@ import {
 } from "lucide-react"
 
 import { CatalogImportModal } from "@/components/school/catalog-import-modal"
+import { parseScore } from "@/lib/grades/score-input"
+import { RUBRIQUE_BADGE_CLASS, rubriqueShare } from "@/lib/cpmsl-classes"
+import { Pagination } from "@/components/ui/table-pagination"
+import { useExamMarkerChange } from "@/components/school/exam-marker-confirm"
+import {
+  SANS_LIMITE,
+  anneesTriees,
+  borneVersChoix,
+  choixVersBorne,
+  libellePeriodeActuelle,
+  validerPeriode,
+  type AnneeScolaire,
+} from "@/lib/validite-sous-matieres/periode"
+import { messageValidite } from "@/lib/validite-sous-matieres/messages"
 
 interface SchoolInfo  { name: string; motto?: string; foundedYear?: number; logo?: string; address?: string; phone?: string; email?: string }
 interface Holiday     { id: string; name: string; date: string }
 interface SchoolEvent { id: string; title: string; date: string; type: 'exam'|'holiday'|'meeting'|'other'|'ceremony'|'trip'; academicYearId: string }
 interface Rubric      { id: string; name: string; code: string; description?: string }
-interface Section     { id: string; name: string; code: string; maxScore: unknown; displayOrder: number }
+interface Section     {
+  id: string; name: string; code: string; maxScore: unknown; displayOrder: number; isExam?: boolean
+  // Période de vigueur (SPEC-VALIDITE-SOUS-MATIERES, D-O5) : années, null = sans limite.
+  validFromYearId?: string | null; validUntilYearId?: string | null
+}
 interface ApiSubject  {
   id: string; name: string; code: string
   maxScore: unknown; coefficient: unknown
@@ -84,14 +103,17 @@ interface Subject {
   classTypeName?: string | null
   sections?: Section[]
 }
-interface ClassType   { id: string; name: string; code?: string; isTerminal: boolean }
+interface ClassType   { id: string; name: string; code?: string; isTerminal: boolean; hasTrack?: boolean }
 interface ApiClass    { id: string; classTypeId: string; letter: string; maxStudents?: number }
 interface Class       { id: string; classTypeId: string; classType?: ClassType; letter: string; maxStudents?: number }
 interface Attitude    { id: string; label: string; academicYearId: string }
 interface RubricForm  { name: string; code: string; description: string }
 interface SubjectForm { name: string; code: string; maxScore: string; coefficient: string; hasSections: boolean; rubricId: string; classTypeId: string }
-interface SectionForm { name: string; code: string; maxScore: string; cycles: string[] }
-interface ClassForm   { maxStudents: string }
+// validFrom / validUntil : valeur des listes de période, SANS_LIMITE ou id d'année.
+interface SectionForm { name: string; code: string; maxScore: string; cycles: string[]; isExam: boolean; validFrom: string; validUntil: string }
+// Le niveau porte deux drapeaux DISTINCTS (RP-11c) : classe d'examen
+// (isTerminal) et niveau à filière (hasTrack).
+interface ClassForm   { maxStudents: string; isTerminal: boolean; hasTrack: boolean }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -112,6 +134,9 @@ const CLASS_TYPES_SEED = [
   { name: 'NS3',     code: 'NS3', isTerminal: false },
   { name: 'NS4',     code: 'NS4', isTerminal: true  },
 ]
+
+/** Niveaux à filière de la graine (RP-11c) : filière obligatoire à l'inscription. */
+const SEED_LEVELS_WITH_TRACK = new Set(['NS3', 'NS4'])
 
 const DEFAULT_SCHOOL_INFO: SchoolInfo = {
   name: "Cours Privé Mixte Saint Léonard",
@@ -156,19 +181,37 @@ function saveSectionCycles(sectionId: string, cycles: string[]): void {
   localStorage.setItem(`section-cycles-${sectionId}`, JSON.stringify(cycles))
 }
 
-function rubricBadgeClasses(code?: string): string {
-  if (code === "R1") return "border-info-border bg-info-soft text-info-ink"
-  if (code === "R2") return "border-success-border bg-success-soft text-success-ink"
-  if (code === "R3") return "border-warning-border bg-warning-soft text-warning-ink"
-  return "border-border bg-muted text-foreground"
+/**
+ * Badge de rubrique.
+ *
+ * Un seul traitement pour R1, R2 et R3, aligne sur RUBRIQUE_BADGE_CLASS. Cette
+ * fonction peignait R1 en `info`, R2 en `success` et R3 en `warning` : sur les
+ * 162 lignes du referentiel, la colonne Rubrique se lisait comme une carte de
+ * chaleur d'alertes, et l'ambre — reserve par DESIGN.md a l'annee archivee, la
+ * note manquante et la session expiree — designait une categorie.
+ *
+ * Deux effets, les memes que sur la surface de configuration d'annee : le vert
+ * cesse de designer a la fois « R2 » et « etape ouverte », et l'information ne
+ * depend plus de la perception des couleurs (WCAG 1.4.1) puisque le code est
+ * ecrit dans le badge.
+ */
+function rubricBadgeClasses(_code?: string): string {
+  return `border-transparent ${RUBRIQUE_BADGE_CLASS}`
 }
 
+/**
+ * Part d'une rubrique dans la moyenne d'etape.
+ *
+ * Delegue a rubriqueShare(), qui derive la valeur de RUBRIQUE_WEIGHTS
+ * (lib/bulletin/compute.ts) — la source qui fait autorite au titre de BR-001.
+ * Les chaines « 70% », « 25% », « 5% » etaient recopiees ici : la colonne
+ * « Poids BR-001 » affirmait une regle qu'elle ne lisait pas, et aurait
+ * continue a afficher 70/25/5 si la MOA en arbitrait une autre.
+ */
 function rubricWeight(code: string): string {
-  if (code === "R1") return "70%"
-  if (code === "R2") return "25%"
-  if (code === "R3") return "5%"
-  return "—"
+  return rubriqueShare(code) ?? "—"
 }
+
 
 function extractLetters(words: string[]): string {
   if (words.length === 1) return words[0].slice(0, 3)
@@ -231,7 +274,10 @@ function useSchoolSettings() {
   const [attitudes, setAttitudes] = useState<Attitude[]>([])
   const [loadingAttitudes, setLoadingAttitudes] = useState(false)
   const [attitudesLoaded, setAttitudesLoaded] = useState(false)
+  const [calendarLoaded, setCalendarLoaded] = useState(false)
+  const [lectureCalendrier, setLectureCalendrier] = useState<LectureCalendrier>("chargement")
   const [currentYearId, setCurrentYearId] = useState<string | null>(null)
+  const { activeYear } = useAcademicYearContext()
   const [activeTab, setActiveTab] = useState("general")
 
   // modals
@@ -250,9 +296,14 @@ function useSchoolSettings() {
   const [deletingSection, setDeletingSection] = useState<Section | null>(null)
   const [deleteAttitudeTarget, setDeleteAttitudeTarget] = useState<Attitude | null>(null)
   const [rubricForm, setRubricForm] = useState<RubricForm>({ name: "", code: "", description: "" })
-  const [subjectForm, setSubjectForm] = useState<SubjectForm>({ name: "", code: "", maxScore: "100", coefficient: "1", hasSections: false, rubricId: NONE_RUBRIC, classTypeId: NONE_CLASSTYPE })
-  const [sectionForm, setSectionForm] = useState<SectionForm>({ name: "", code: "", maxScore: "100", cycles: [] })
-  const [classForm, setClassForm] = useState<ClassForm>({ maxStudents: "30" })
+  const [subjectForm, setSubjectForm] = useState<SubjectForm>({ name: "", code: "", maxScore: "100", coefficient: "1", hasSections: false, rubricId: "", classTypeId: NONE_CLASSTYPE })
+  const [sectionForm, setSectionForm] = useState<SectionForm>({ name: "", code: "", maxScore: "100", cycles: [], isExam: false, validFrom: SANS_LIMITE, validUntil: SANS_LIMITE })
+  // Années scolaires des listes de période, triées par date de début ; null si
+  // la lecture a échoué (la période n'est alors ni modifiable ni envoyée).
+  const [annees, setAnnees] = useState<AnneeScolaire[] | null>(null)
+  // Sous-matière d'examen (lot M1) : décompte des notes par année, confirmation, journal serveur.
+  const examMarker = useExamMarkerChange()
+  const [classForm, setClassForm] = useState<ClassForm>({ maxStudents: "30", isTerminal: false, hasTrack: false })
   const [attitudeLabel, setAttitudeLabel] = useState("")
 
   // ── Loaders ────────────────────────────────────────────────────────────────
@@ -268,6 +319,10 @@ function useSchoolSettings() {
         // visits the Classes tab.
         apiFetch<ClassType[]>("/api/class-types").catch(() => [] as ClassType[]),
       ])
+      // Années de la période de vigueur : un échec n'empêche pas le référentiel.
+      void apiFetch<unknown>("/api/academic-years")
+        .then((raw) => setAnnees(anneesTriees(raw)))
+        .catch(() => setAnnees(null))
       setRubrics(rubricsData)
       setClassTypes((prev) => (prev.length > 0 ? prev : classTypesData))
       setSubjects(
@@ -306,6 +361,38 @@ function useSchoolSettings() {
     }
   }, [toast])
 
+  /**
+   * Charge le calendrier d'une annee.
+   *
+   * Cet onglet n'appelait aucun serveur : ses handlers etaient des `setState`
+   * purs, et le commentaire l'assumait — « local-state only — persisted by the
+   * component itself if needed ». Il ne l'etait pas. L'ecran affichait des
+   * toasts de succes et un tableau qui se remplissait, et tout disparaissait au
+   * rechargement.
+   */
+  const loadCalendar = useCallback(async (yearId: string): Promise<boolean> => {
+    // Une relecture garde la liste affichée ; seul un échec précédent la remplace.
+    setLectureCalendrier((etat) => (etat === "erreur" ? "chargement" : etat))
+    try {
+      const [h, e] = await Promise.all([
+        apiFetch<Holiday[]>(`/api/academic-years/${yearId}/holidays`),
+        apiFetch<SchoolEvent[]>(`/api/academic-years/${yearId}/events`),
+      ])
+      setHolidays(Array.isArray(h) ? h : [])
+      setEvents(Array.isArray(e) ? e : [])
+      setLectureCalendrier("lu")
+      return true
+    } catch (err) {
+      toast({
+        title: "Erreur",
+        description: toMessage(err, "lors du chargement du calendrier"),
+        variant: "destructive",
+      })
+      setLectureCalendrier("erreur")
+      return false
+    }
+  }, [toast])
+
   const loadAttitudes = useCallback(async (yearId: string) => {
     setLoadingAttitudes(true)
     try {
@@ -327,20 +414,21 @@ function useSchoolSettings() {
   useEffect(() => {
     if (activeTab === "referentiel" && !referentielLoaded) { loadReferentiel(); setReferentielLoaded(true) }
     if (activeTab === "classes" && !classesLoaded) { loadClasses(); setClassesLoaded(true) }
-    if (activeTab === "attitudes" && !attitudesLoaded) {
-      setAttitudesLoaded(true)
-      apiFetch<{ id?: string }>("/api/academic-years/current")
-        .then((data) => {
-          if (data?.id) {
-            setCurrentYearId(data.id)
-            loadAttitudes(data.id)
-          }
-        })
-        .catch(() => {
-          // no current year set — handled in UI
-        })
+    // L'annee active vient du contexte, plus d'un `apiFetch` direct. Cet ecran
+    // etait le seul a court-circuiter `lib/api/dashboard.ts` pour lire la meme
+    // donnee, avec sa propre forme de repli — une incoherence de chemin qui
+    // n'avait aucune raison metier, seulement l'anciennete.
+    if (activeTab === "calendar" && !calendarLoaded && activeYear?.id) {
+      setCalendarLoaded(true)
+      setCurrentYearId(activeYear.id)
+      loadCalendar(activeYear.id)
     }
-  }, [activeTab, referentielLoaded, classesLoaded, attitudesLoaded, loadReferentiel, loadClasses, loadAttitudes])
+    if (activeTab === "attitudes" && !attitudesLoaded && activeYear?.id) {
+      setAttitudesLoaded(true)
+      setCurrentYearId(activeYear.id)
+      loadAttitudes(activeYear.id)
+    }
+  }, [activeTab, referentielLoaded, classesLoaded, attitudesLoaded, calendarLoaded, loadReferentiel, loadClasses, loadAttitudes, loadCalendar, activeYear])
 
   useEffect(() => {
     if (activeTab !== "general" || schoolInfoLoaded) return
@@ -389,14 +477,109 @@ function useSchoolSettings() {
     }
   }
 
-  // ── Calendar (local-state only — persisted by the component itself if needed) ──
+  // ── Calendrier scolaire ────────────────────────────────────────────────────
+  //
+  // Chaque handler ecrit sur le serveur puis recharge depuis lui. Aucun
+  // `setState` optimiste : sur un ecran qui a menti pendant des mois en
+  // affichant « enregistre » sans rien enregistrer, l'etat affiche doit venir
+  // de ce que la base a reellement accepte.
 
-  const handleAddHoliday    = (d: { name: string; date: string }) => setHolidays((p) => [...p, { id: `h-${Date.now()}`, ...d }])
-  const handleEditHoliday   = (id: string, d: { name: string; date: string }) => setHolidays((p) => p.map((h) => (h.id === id ? { ...h, ...d } : h)))
-  const handleDeleteHoliday = (id: string) => setHolidays((p) => p.filter((h) => h.id !== id))
-  const handleAddEvent      = (d: { title: string; date: string; type: SchoolEvent["type"] }) => setEvents((p) => [...p, { id: `e-${Date.now()}`, ...d, academicYearId: "" }])
-  const handleEditEvent     = (id: string, d: { title: string; date: string; type: SchoolEvent["type"] }) => setEvents((p) => p.map((e) => (e.id === id ? { ...e, ...d } : e)))
-  const handleDeleteEvent   = (id: string) => setEvents((p) => p.filter((e) => e.id !== id))
+  const requireYear = (): string | null => {
+    if (!currentYearId) {
+      toast({
+        title: "Aucune année active",
+        description: "Activez une année scolaire avant de configurer son calendrier.",
+        variant: "destructive",
+      })
+      return null
+    }
+    return currentYearId
+  }
+
+  const calendarWrite = async (
+    run: () => Promise<unknown>,
+    successTitle: string,
+    context: string,
+  ): Promise<boolean> => {
+    const yearId = requireYear()
+    if (!yearId) return false
+    try {
+      await run()
+      const relu = await loadCalendar(yearId)
+      toast({
+        title: successTitle,
+        description: relu
+          ? undefined
+          : "C'est fait, mais la liste n'a pas pu être relue. Ne recommencez pas : relisez la liste.",
+      })
+      return true
+    } catch (err) {
+      toast({
+        title: "Erreur",
+        description: toMessage(err, context),
+        variant: "destructive",
+      })
+      return false
+    }
+  }
+
+  const handleAddHoliday = (d: { name: string; date: string }) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/${currentYearId}/holidays/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(d),
+      }),
+      "Jour férié ajouté",
+      "lors de l'ajout du jour férié",
+    )
+
+  const handleEditHoliday = (id: string, d: { name: string; date: string }) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/holidays/update/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(d),
+      }),
+      "Jour férié modifié",
+      "lors de la modification du jour férié",
+    )
+
+  const handleDeleteHoliday = (id: string) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/holidays/delete/${id}`, { method: "POST" }),
+      "Jour férié supprimé",
+      "lors de la suppression du jour férié",
+    )
+
+  const handleAddEvent = (d: { title: string; date: string; type: SchoolEvent["type"] }) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/${currentYearId}/events/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(d),
+      }),
+      "Événement ajouté",
+      "lors de l'ajout de l'événement",
+    )
+
+  const handleEditEvent = (id: string, d: { title: string; date: string; type: SchoolEvent["type"] }) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/events/update/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(d),
+      }),
+      "Événement modifié",
+      "lors de la modification de l'événement",
+    )
+
+  const handleDeleteEvent = (id: string) =>
+    calendarWrite(
+      () => apiFetch(`/api/academic-years/events/delete/${id}`, { method: "POST" }),
+      "Événement supprimé",
+      "lors de la suppression de l'événement",
+    )
 
   // ── Rubric handlers ────────────────────────────────────────────────────────
 
@@ -430,7 +613,7 @@ function useSchoolSettings() {
 
   const openCreateSubject = () => {
     setEditingSubject(null)
-    setSubjectForm({ name: "", code: "", maxScore: "100", coefficient: "1", hasSections: false, rubricId: NONE_RUBRIC, classTypeId: NONE_CLASSTYPE })
+    setSubjectForm({ name: "", code: "", maxScore: "100", coefficient: "1", hasSections: false, rubricId: "", classTypeId: NONE_CLASSTYPE })
     setSubjectModal(true)
   }
   const openEditSubject = (s: Subject) => {
@@ -441,7 +624,11 @@ function useSchoolSettings() {
       maxScore: String(s.maxScore),
       coefficient: String(s.coefficient),
       hasSections: s.hasSections,
-      rubricId: s.rubricId || NONE_RUBRIC,
+      // "" et non NONE_RUBRIC : cette valeur n'est plus dans la liste, le
+      // selecteur rendrait vide et sans placeholder. Une matiere existante
+      // sans rubrique force donc desormais a en choisir une avant
+      // d'enregistrer — c'est voulu, elle n'apparait sur aucun bulletin.
+      rubricId: s.rubricId || "",
       classTypeId: s.classTypeId || NONE_CLASSTYPE,
     })
     setSubjectModal(true)
@@ -454,13 +641,30 @@ function useSchoolSettings() {
   const handleSaveSubject = async () => {
     setSubmitting(true)
     try {
+      // parseFloat lisait « 15,5 » comme 15 : un bareme tronque fausse TOUTES
+      // les moyennes qui s'appuient dessus, en silence. parseScore refuse la
+      // saisie au lieu de la tronquer.
+      const maxScore = parseScore(subjectForm.maxScore)
+      const coefficient = parseScore(subjectForm.coefficient)
+      if (maxScore === null || coefficient === null) {
+        toast({
+          title: "Valeur invalide",
+          description: "La note max et le coefficient doivent être des nombres (ex. 20 ou 7,5).",
+          variant: "destructive",
+        })
+        setSubmitting(false)
+        return
+      }
       const body = {
         name: subjectForm.name,
         code: subjectForm.code,
-        maxScore: Number.parseFloat(subjectForm.maxScore),
-        coefficient: Number.parseFloat(subjectForm.coefficient),
+        maxScore,
+        coefficient,
         hasSections: subjectForm.hasSections,
-        rubricId: subjectForm.rubricId === NONE_RUBRIC ? null : subjectForm.rubricId,
+        rubricId:
+          subjectForm.rubricId && subjectForm.rubricId !== NONE_RUBRIC
+            ? subjectForm.rubricId
+            : null,
         classTypeId: subjectForm.classTypeId === NONE_CLASSTYPE ? null : subjectForm.classTypeId,
       }
       const url = editingSubject ? `/api/subjects/update/${editingSubject.id}` : "/api/subjects/create"
@@ -488,7 +692,7 @@ function useSchoolSettings() {
   const openCreateSection = (subjectId: string) => {
     setSectionParentId(subjectId)
     setEditingSection(null)
-    setSectionForm({ name: "", code: "", maxScore: "100", cycles: [] })
+    setSectionForm({ name: "", code: "", maxScore: "100", cycles: [], isExam: false, validFrom: SANS_LIMITE, validUntil: SANS_LIMITE })
     setSectionModal(true)
   }
 
@@ -500,6 +704,9 @@ function useSchoolSettings() {
       code: section.code,
       maxScore: String(parseDecimal(section.maxScore) ?? 0),
       cycles: getSectionCycles(section.id),
+      isExam: section.isExam === true,
+      validFrom: borneVersChoix(section.validFromYearId),
+      validUntil: borneVersChoix(section.validUntilYearId),
     })
     setSectionModal(true)
   }
@@ -515,6 +722,16 @@ function useSchoolSettings() {
 
   const handleSaveSection = async () => {
     if (!sectionParentId) return
+    // Période de vigueur (D-O5) : contrôlée avant envoi, envoyée seulement si les
+    // années ont été lues ; sinon les bornes enregistrées restent inchangées.
+    const refusPeriode = annees ? validerPeriode(sectionForm.validFrom, sectionForm.validUntil, annees) : null
+    if (refusPeriode) {
+      toast({ title: "Période refusée", description: refusPeriode, variant: "destructive" })
+      return
+    }
+    const periode = annees
+      ? { validFromYearId: choixVersBorne(sectionForm.validFrom), validUntilYearId: choixVersBorne(sectionForm.validUntil) }
+      : {}
     setSubmitting(true)
     try {
       if (editingSection) {
@@ -524,12 +741,22 @@ function useSchoolSettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: sectionForm.name,
-            maxScore: parseFloat(sectionForm.maxScore),
+            maxScore: parseScore(sectionForm.maxScore) ?? Number.NaN,
+            ...periode,
           }),
         })
         // Cycles are stored client-side (localStorage). Persist the new list.
         saveSectionCycles(editingSection.id, sectionForm.cycles)
         toast({ title: "Sous-matière modifiée" })
+        // Marqueur d'examen : geste à part, après les autres champs. La
+        // sous-matière appartient au référentiel du niveau : le changement vaut
+        // pour TOUTES les années ; confirmation si des notes sont touchées.
+        if (sectionForm.isExam !== (editingSection.isExam === true)) {
+          void examMarker.request(
+            { kind: "section", id: editingSection.id, label: sectionForm.name, next: sectionForm.isExam },
+            () => void loadReferentiel(),
+          )
+        }
       } else {
         // ── CREATE path ──
         const parent = subjects.find((s) => s.id === sectionParentId)
@@ -539,8 +766,9 @@ function useSchoolSettings() {
           body: JSON.stringify({
             name: sectionForm.name,
             code: sectionForm.code,
-            maxScore: parseFloat(sectionForm.maxScore),
+            maxScore: parseScore(sectionForm.maxScore) ?? Number.NaN,
             displayOrder: (parent?.sections?.length || 0) + 1,
+            ...periode,
           }),
         })
         const sectionId = result?.section?.id
@@ -553,7 +781,10 @@ function useSchoolSettings() {
     } catch (err) {
       toast({
         title: "Erreur",
-        description: toMessage(err, editingSection ? "lors de la modification de la sous-matière" : "lors de la création de la sous-matière"),
+        // Refus de validité annuelle (période, notes exclues…) : message en clair.
+        description:
+          (err instanceof ApiError ? messageValidite(err.body) : null) ??
+          toMessage(err, editingSection ? "lors de la modification de la sous-matière" : "lors de la création de la sous-matière"),
         variant: "destructive",
       })
     } finally {
@@ -570,7 +801,8 @@ function useSchoolSettings() {
         credentials: "include",
       })
       const body = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(body?.message || "Échec de la suppression")
+      // 409 SOUS_MATIERE_REFERENCEE (notes, référentiel MENFP) : libellé du code.
+      if (!res.ok) throw new Error(messageForCode(body) ?? (body?.message || "Échec de la suppression"))
       toast({ title: "Sous-matière supprimée" })
       setDeletingSection(null)
       await loadReferentiel()
@@ -668,7 +900,7 @@ function useSchoolSettings() {
         const res = await apiFetch<{ classType?: { id: string }; id?: string }>("/api/class-types/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ct),
+          body: JSON.stringify({ ...ct, hasTrack: SEED_LEVELS_WITH_TRACK.has(ct.name) }),
         })
         createdTypes.push(res)
       }
@@ -697,7 +929,15 @@ function useSchoolSettings() {
     }
   }
 
-  const openEditClass = (c: Class) => { setEditingClass(c); setClassForm({ maxStudents: String(c.maxStudents || 30) }); setClassModal(true) }
+  const openEditClass = (c: Class) => {
+    setEditingClass(c)
+    setClassForm({
+      maxStudents: String(c.maxStudents || 30),
+      isTerminal: c.classType?.isTerminal === true,
+      hasTrack: c.classType?.hasTrack === true,
+    })
+    setClassModal(true)
+  }
 
   const handleSaveClass = async () => {
     if (!editingClass) return
@@ -708,6 +948,14 @@ function useSchoolSettings() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ maxStudents: parseInt(classForm.maxStudents) || undefined }),
       })
+      const ct = editingClass.classType
+      if (ct && (ct.isTerminal !== classForm.isTerminal || (ct.hasTrack === true) !== classForm.hasTrack)) {
+        await apiFetch(`/api/class-types/update/${ct.id}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isTerminal: classForm.isTerminal, hasTrack: classForm.hasTrack }),
+        })
+      }
       toast({ title: "Classe modifiée" })
       setClassModal(false)
       setClassesLoaded(false)
@@ -726,10 +974,12 @@ function useSchoolSettings() {
   return {
     activeTab, setActiveTab,
     schoolInfo, loadingSchoolInfo, handleSaveSchoolInfo,
+    lectureCalendrier, loadCalendar,
     holidays, events, handleAddHoliday, handleEditHoliday, handleDeleteHoliday, handleAddEvent, handleEditEvent, handleDeleteEvent,
     loadingRef, rubrics, subjects, expandedSubjects, toggleExpand, loadReferentiel,
     openCreateRubric, openEditRubric, openCreateSubject, openEditSubject, openCreateSection, openEditSection,
     editingSection, deletingSection, setDeletingSection, handleDeleteSection,
+    examMarkerDialog: examMarker.dialog,
     loadingClasses, classTypes, classes, initializing, handleInitializeClasses, openEditClass,
     loadingAttitudes, attitudes, currentYearId, openCreateAttitude, openEditAttitude,
     deleteAttitudeTarget, setDeleteAttitudeTarget, confirmDeleteAttitude,
@@ -737,7 +987,7 @@ function useSchoolSettings() {
     attitudeModal, setAttitudeModal, classModal, setClassModal, submitting,
     editingRubric, editingSubject, editingClass, editingAttitude,
     rubricForm, setRubricForm, subjectForm, setSubjectForm, sectionForm, setSectionForm, classForm, setClassForm,
-    attitudeLabel, setAttitudeLabel, sectionParentId,
+    attitudeLabel, setAttitudeLabel, sectionParentId, annees,
     handleSubjectNameChange, handleSectionNameChange, toggleSectionCycle,
     handleSaveRubric, handleSaveSubject, handleSaveSection, handleSaveAttitude, handleSaveClass,
   }
@@ -766,7 +1016,7 @@ function SectionCard({
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-base font-semibold">
-              {Icon && <Icon className="h-4 w-4 text-[#2C4A6E]" />}
+              {Icon && <Icon className="h-4 w-4 text-primary" />}
               {title}
             </CardTitle>
             {description && <CardDescription className="mt-0.5">{description}</CardDescription>}
@@ -846,6 +1096,10 @@ function ReferentielTab({
   onToggleExpand, onOpenImport,
 }: ReferentielTabProps) {
   const [sort, setSort] = useState<TableSort | null>(null)
+  const [page, setPage] = useState(1)
+  // Changer le tri reordonne tout : rester page 4 ferait reprendre la lecture
+  // au milieu d'un classement qu'on vient de demander.
+  const handleSort = (next: TableSort | null) => { setSort(next); setPage(1) }
   const sortedSubjects = useMemo(() => {
     if (!sort) return subjects
     const val = (s: Subject) => {
@@ -865,6 +1119,17 @@ function ReferentielTab({
     })
   }, [subjects, sort])
 
+  // Pagination du referentiel : 162 matieres empilees faisaient 8708 px, soit
+  // pres de dix ecrans de defilement pour retrouver une ligne et corriger un
+  // bareme. La page effective est bornee ici plutot que corrigee apres coup :
+  // un tri qui reduit la liste ne peut pas laisser l'affichage sur une page
+  // vide.
+  const SUBJECTS_PER_PAGE = 25
+  const pageCount = Math.max(1, Math.ceil(sortedSubjects.length / SUBJECTS_PER_PAGE))
+  const currentPage = Math.min(page, pageCount)
+  const rangeStart = (currentPage - 1) * SUBJECTS_PER_PAGE
+  const pagedSubjects = sortedSubjects.slice(rangeStart, rangeStart + SUBJECTS_PER_PAGE)
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -878,7 +1143,7 @@ function ReferentielTab({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-4 py-3">
         <div className="flex items-start gap-2">
-          <UploadCloudIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-[#2C4A6E]" />
+          <UploadCloudIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" />
           <div>
             <p className="text-sm font-medium text-foreground">Import en masse (CSV)</p>
             <p className="text-xs text-muted-foreground">
@@ -886,7 +1151,7 @@ function ReferentielTab({
             </p>
           </div>
         </div>
-        <Button size="sm" onClick={onOpenImport} className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]">
+        <Button size="sm" onClick={onOpenImport} className="">
           <UploadCloudIcon className="mr-2 h-4 w-4" />
           Importer CSV
         </Button>
@@ -902,7 +1167,7 @@ function ReferentielTab({
             onClick={onCreateRubric}
             disabled={rubrics.length >= 3}
             title={rubrics.length >= 3 ? "Maximum 3 rubriques" : undefined}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             <PlusIcon className="mr-2 h-4 w-4" />
             Nouvelle rubrique
@@ -956,7 +1221,7 @@ function ReferentielTab({
             onClick={onCreateSubject}
             disabled={rubrics.length === 0}
             title={rubrics.length === 0 ? "Créez d'abord les rubriques" : undefined}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             <PlusIcon className="mr-2 h-4 w-4" />
             Nouvelle matière
@@ -972,16 +1237,16 @@ function ReferentielTab({
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-[40px] pl-6"></TableHead>
-                <SortHead label="Code" col="code" sort={sort} setter={setSort} />
-                <SortHead label="Nom" col="nom" sort={sort} setter={setSort} />
-                <SortHead label="Niveau" col="niveau" sort={sort} setter={setSort} />
-                <SortHead label="Rubrique" col="rubrique" sort={sort} setter={setSort} />
-                <SortHead label="Note max" col="maxScore" sort={sort} setter={setSort} align="right" />
+                <SortHead label="Code" col="code" sort={sort} setter={handleSort} />
+                <SortHead label="Nom" col="nom" sort={sort} setter={handleSort} />
+                <SortHead label="Niveau" col="niveau" sort={sort} setter={handleSort} />
+                <SortHead label="Rubrique" col="rubrique" sort={sort} setter={handleSort} />
+                <SortHead label="Note max" col="maxScore" sort={sort} setter={handleSort} align="right" />
                 <TableHead className="pr-6 text-right font-semibold">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sortedSubjects.map((subject) => {
+              {pagedSubjects.map((subject) => {
                 const isExpanded = expandedSubjects.has(subject.id)
                 return (
                   <React.Fragment key={subject.id}>
@@ -1048,7 +1313,16 @@ function ReferentielTab({
                                 {section.code}
                               </code>
                             </TableCell>
-                            <TableCell className="text-sm">{section.name}</TableCell>
+                            <TableCell className="text-sm">
+                              <span className="inline-flex items-center gap-2">
+                                {section.name}
+                                {section.isExam && (
+                                  <span className="rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-2xs font-semibold uppercase text-info-ink">
+                                    examen
+                                  </span>
+                                )}
+                              </span>
+                            </TableCell>
                             <TableCell></TableCell>
                             <TableCell>
                               <div className="flex flex-wrap gap-1">
@@ -1100,6 +1374,16 @@ function ReferentielTab({
             </TableBody>
           </Table>
         )}
+        <Pagination
+          page={currentPage}
+          pageCount={pageCount}
+          onPageChange={setPage}
+          rangeStart={rangeStart + 1}
+          rangeEnd={rangeStart + pagedSubjects.length}
+          total={sortedSubjects.length}
+          label="Pagination du référentiel des matières"
+          unit="matières"
+        />
       </SectionCard>
     </div>
   )
@@ -1133,7 +1417,7 @@ function ClassesTab({
             size="sm"
             onClick={onInitialize}
             disabled={initializing}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             <ZapIcon className="mr-2 h-4 w-4" />
             {initializing ? "Initialisation..." : "Initialiser niveaux & classes"}
@@ -1155,7 +1439,7 @@ function ClassesTab({
           <Button
             onClick={onInitialize}
             disabled={initializing}
-            className="mt-4 bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className="mt-4 "
           >
             <ZapIcon className="mr-2 h-4 w-4" />
             {initializing ? "Initialisation en cours..." : "Initialiser niveaux & classes"}
@@ -1186,6 +1470,11 @@ function ClassesTab({
                     ) : (
                       <Badge variant="outline" className="border-border bg-muted text-foreground">
                         Standard
+                      </Badge>
+                    )}
+                    {ct.hasTrack && (
+                      <Badge variant="outline" className="ml-1.5 border-border bg-muted text-foreground">
+                        Filière
                       </Badge>
                     )}
                   </TableCell>
@@ -1247,7 +1536,7 @@ function AttitudesTab({
           onClick={onCreateAttitude}
           disabled={!currentYearId}
           title={!currentYearId ? "Aucune année active" : undefined}
-          className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+          className=""
         >
           <PlusIcon className="mr-2 h-4 w-4" />
           Nouvelle attitude
@@ -1266,7 +1555,7 @@ function AttitudesTab({
           </p>
           <Button
             onClick={onCreateAttitude}
-            className="mt-4 bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className="mt-4 "
           >
             <PlusIcon className="mr-2 h-4 w-4" />
             Créer la première attitude
@@ -1373,7 +1662,7 @@ function RubricModal({ open, onOpenChange, form, onChange, editing, submitting, 
           <Button
             onClick={onSave}
             disabled={submitting || !form.name || !form.code}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             {submitting ? "En cours..." : editing ? "Enregistrer" : "Créer"}
           </Button>
@@ -1434,7 +1723,10 @@ function SubjectModal({ open, onOpenChange, form, onChange, onNameChange, rubric
                 <SelectValue placeholder="Sélectionner une rubrique" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NONE_RUBRIC}>Aucune</SelectItem>
+                {/* Pas d'entree « Aucune » : une matiere sans rubrique ne
+                    tombe dans aucun des trois seaux 70/25/5 et disparait de la
+                    moyenne imprimee, sans erreur ni alerte. CLAUDE.md : « Chaque
+                    matiere est rattachee a une rubrique R1, R2 ou R3. » */}
                 {rubrics.map((r) => (
                   <SelectItem key={r.id} value={r.id}>
                     {r.code} — {r.name}
@@ -1493,8 +1785,16 @@ function SubjectModal({ open, onOpenChange, form, onChange, onNameChange, rubric
           </Button>
           <Button
             onClick={onSave}
-            disabled={submitting || !form.name || !form.code || !form.classTypeId || form.classTypeId === NONE_CLASSTYPE}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            disabled={
+              submitting ||
+              !form.name ||
+              !form.code ||
+              !form.rubricId ||
+              form.rubricId === NONE_RUBRIC ||
+              !form.classTypeId ||
+              form.classTypeId === NONE_CLASSTYPE
+            }
+            className=""
           >
             {submitting ? "En cours..." : editing ? "Enregistrer" : "Créer"}
           </Button>
@@ -1504,13 +1804,15 @@ function SubjectModal({ open, onOpenChange, form, onChange, onNameChange, rubric
   )
 }
 
-function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onToggleCycle, submitting, onSave, editing }: {
+function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onToggleCycle, submitting, onSave, editing, annees }: {
   open: boolean; onOpenChange: (v: boolean) => void
   form: SectionForm; onChange: (f: SectionForm) => void
   onNameChange: (name: string) => void; onToggleCycle: (key: string, checked: boolean) => void
   submitting: boolean; onSave: () => void
   editing: Section | null
+  annees: AnneeScolaire[] | null
 }) {
+  const refusPeriode = annees ? validerPeriode(form.validFrom, form.validUntil, annees) : null
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[560px]">
@@ -1518,7 +1820,7 @@ function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onTogg
           <DialogTitle>{editing ? "Modifier la sous-matière" : "Nouvelle sous-matière"}</DialogTitle>
           <DialogDescription>
             {editing
-              ? "Le code est immuable. Le nom, la note max et les cycles peuvent être modifiés."
+              ? "Le code est immuable. Le nom, la note max, la période de vigueur et les cycles peuvent être modifiés."
               : "Une sous-matière permet de découper une matière (ex: Algèbre / Géométrie / Analyse)."}
           </DialogDescription>
         </DialogHeader>
@@ -1540,6 +1842,24 @@ function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onTogg
               <Input id="sec-code" value={form.code} readOnly disabled />
               <p className="text-2xs text-muted-foreground">{editing ? "Immuable" : "Généré automatiquement"}</p>
             </div>
+            {editing && (
+              <div className="space-y-1 sm:col-span-2">
+                <label className="flex cursor-pointer items-start gap-3 rounded-md border px-3 py-2.5">
+                  <Checkbox
+                    id="sec-exam"
+                    checked={form.isExam}
+                    onCheckedChange={(v) => onChange({ ...form, isExam: v === true })}
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block text-sm font-medium">Sous-matière d&apos;examen</span>
+                    <span className="block text-2xs text-muted-foreground">
+                      Retenue seule à l&apos;étape d&apos;examen blanc des classes d&apos;examen, écartée des étapes
+                      ordinaires (RS-03). Vaut pour toutes les années de ce niveau.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="sec-max">Note max</Label>
               <Input
@@ -1551,6 +1871,65 @@ function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onTogg
                 onChange={(e) => onChange({ ...form, maxScore: e.target.value })}
               />
             </div>
+          </div>
+
+          {/* Période de vigueur (SPEC-VALIDITE-SOUS-MATIERES, D-O5) */}
+          <div className="space-y-2">
+            <Label className="text-sm font-medium">
+              Période de vigueur{" "}
+              <span className="text-xs font-normal text-muted-foreground">
+                — Années scolaires où cette sous-matière est enseignée
+              </span>
+            </Label>
+            {editing && annees && (
+              <p className="text-xs text-muted-foreground">
+                Période actuelle : {libellePeriodeActuelle(editing, annees)}.
+              </p>
+            )}
+            {annees ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="sec-valid-from">En vigueur à partir de</Label>
+                  <Select value={form.validFrom} onValueChange={(v) => onChange({ ...form, validFrom: v })}>
+                    <SelectTrigger id="sec-valid-from">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={SANS_LIMITE}>Sans limite</SelectItem>
+                      {annees.map((a) => (
+                        <SelectItem key={a.id} value={a.id}>{a.libelle}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="sec-valid-until">Jusqu&apos;à</Label>
+                  <Select value={form.validUntil} onValueChange={(v) => onChange({ ...form, validUntil: v })}>
+                    <SelectTrigger id="sec-valid-until">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={SANS_LIMITE}>Sans limite</SelectItem>
+                      {annees.map((a) => (
+                        <SelectItem key={a.id} value={a.id}>{a.libelle}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ) : (
+              <p className="text-2xs text-warning-ink">
+                Années scolaires indisponibles : la période de vigueur ne peut pas être modifiée pour
+                l&apos;instant ; elle reste inchangée.
+              </p>
+            )}
+            {refusPeriode && (
+              <p className="text-2xs text-destructive" role="alert">{refusPeriode}</p>
+            )}
+            <p className="text-2xs text-muted-foreground">
+              Hors de cette période, la sous-matière n&apos;apparaît ni à la saisie, ni au calcul, ni au bulletin.
+              Ses notes ne sont jamais supprimées.
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -1569,7 +1948,7 @@ function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onTogg
                     className={cn(
                       "flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors",
                       i > 0 && "border-t",
-                      isChecked ? "bg-[#F0F4F7]" : "hover:bg-muted/30"
+                      isChecked ? "bg-primary/5" : "hover:bg-muted/30"
                     )}
                   >
                     <Checkbox
@@ -1597,8 +1976,8 @@ function SectionModal({ open, onOpenChange, form, onChange, onNameChange, onTogg
           </Button>
           <Button
             onClick={onSave}
-            disabled={submitting || !form.name || !form.code}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            disabled={submitting || !form.name || !form.code || !!refusPeriode}
+            className=""
           >
             {submitting ? "En cours..." : editing ? "Enregistrer" : "Créer"}
           </Button>
@@ -1648,7 +2027,7 @@ function AttitudeModal({ open, onOpenChange, label, onLabelChange, editing, subm
           <Button
             onClick={onSave}
             disabled={submitting || !label.trim()}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             {submitting ? "En cours..." : editing ? "Enregistrer" : "Créer"}
           </Button>
@@ -1668,7 +2047,7 @@ function ClassModal({ open, onOpenChange, form, onChange, editing, submitting, o
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle>Modifier la classe</DialogTitle>
-          <DialogDescription>Ajustez la capacité d&apos;accueil de la classe.</DialogDescription>
+          <DialogDescription>Ajustez la capacité d&apos;accueil de la classe et la nature de son niveau.</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="rounded-md border bg-muted/30 px-3 py-2">
@@ -1685,6 +2064,32 @@ function ClassModal({ open, onOpenChange, form, onChange, editing, submitting, o
               onChange={(e) => onChange({ ...form, maxStudents: e.target.value })}
             />
           </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-foreground">
+              Niveau {editing?.classType?.name}
+              <span className="ml-1 font-normal text-muted-foreground">— s&apos;applique à toutes ses salles</span>
+            </p>
+            <div className="flex items-center gap-3 rounded-md border bg-muted/30 px-3 py-2">
+              <Switch
+                id="level-exam"
+                checked={form.isTerminal}
+                onCheckedChange={(v) => onChange({ ...form, isTerminal: v })}
+              />
+              <Label htmlFor="level-exam" className="cursor-pointer text-sm">
+                Classe d&apos;examen <span className="text-muted-foreground">(examen blanc, bulletin d&apos;examen)</span>
+              </Label>
+            </div>
+            <div className="flex items-center gap-3 rounded-md border bg-muted/30 px-3 py-2">
+              <Switch
+                id="level-track"
+                checked={form.hasTrack}
+                onCheckedChange={(v) => onChange({ ...form, hasTrack: v })}
+              />
+              <Label htmlFor="level-track" className="cursor-pointer text-sm">
+                Niveau à filière <span className="text-muted-foreground">(filière obligatoire à l&apos;inscription)</span>
+              </Label>
+            </div>
+          </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
@@ -1693,7 +2098,7 @@ function ClassModal({ open, onOpenChange, form, onChange, editing, submitting, o
           <Button
             onClick={onSave}
             disabled={submitting}
-            className="bg-[#2C4A6E] text-white hover:bg-[#1F3856]"
+            className=""
           >
             {submitting ? "En cours..." : "Enregistrer"}
           </Button>
@@ -1709,6 +2114,7 @@ function ClassModal({ open, onOpenChange, form, onChange, editing, submitting, o
 
 export default function SchoolSettingsPage() {
   const s = useSchoolSettings()
+  const { activeYear, loading: yearLoading } = useAcademicYearContext()
   const [catalogImportOpen, setCatalogImportOpen] = useState(false)
 
   return (
@@ -1739,6 +2145,9 @@ export default function SchoolSettingsPage() {
 
         <TabsContent value="calendar" className="space-y-6">
           <CPMSLCalendarManagement
+            annee={activeYear}
+            lecture={activeYear ? s.lectureCalendrier : yearLoading ? "chargement" : "lu"}
+            onRelire={() => { if (activeYear) void s.loadCalendar(activeYear.id) }}
             holidays={s.holidays}
             events={s.events}
             onAddHoliday={s.handleAddHoliday}
@@ -1832,7 +2241,9 @@ export default function SchoolSettingsPage() {
         submitting={s.submitting}
         onSave={s.handleSaveSection}
         editing={s.editingSection}
+        annees={s.annees}
       />
+      {s.examMarkerDialog}
 
       {/* Delete confirmation for sub-subjects */}
       <AlertDialog open={!!s.deletingSection} onOpenChange={(o) => !o && s.setDeletingSection(null)}>

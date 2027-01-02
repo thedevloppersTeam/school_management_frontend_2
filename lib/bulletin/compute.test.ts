@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js'
 import {
   computeSubject, computeRubrique, computeStep, computeStepAverage,
-  isPassing, checkMaxScoreCoherence, isValidGrade, detectMode,
+  isPassing, isValidGrade, detectMode,
   formatScore, formatMaxScore, formatAverage,
   type SubjectInput, type SectionInput, type RubriqueCode,
 } from './compute'
@@ -193,15 +193,19 @@ console.log('\n=== maxScoreOverride ET GARDE-FOU DE BAREME ===')
   }))
   check('override prime sur le bareme', o.denominator, D(40))
 
+  // ADAPTE (lot A, E30) — D-45, D-O3 bis : le bareme d'une matiere a
+  // sous-matieres EST leur somme ; l'avertissement « Bareme a verifier » est
+  // retire, comme dans la copie serveur. Le denominateur ne change pas.
   const incoherent = computeSubject(subj('Francais', 'R1', 60, {
     sections: [sec('A', 40, [30]), sec('B', 40, [30])],  // total 80 != 60
   }))
-  check('incoherence 60 vs 80 detectee', incoherent.warnings.length, 1)
+  check('60 vs 80 : plus d\'avertissement de bareme', incoherent.warnings.length, 0)
   check('denominateur = somme des sections', incoherent.denominator, D(80))
-  results.push(`  NOTE  ${incoherent.warnings[0]}`)
 
-  check('bareme a 0 : refuse', String(checkMaxScoreCoherence(D(0), D(30))!.slice(0, 26)),
-    'Bareme de la matiere inval')
+  const nulle = computeSubject(subj('Francais', 'R1', 60, {
+    sections: [sec('A', 0, []), sec('B', 0, [])],
+  }))
+  check('somme des sous-matieres nulle : signalee', nulle.warnings.some((w) => w.includes('Somme des baremes de sous-matieres nulle')), true)
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -216,6 +220,55 @@ console.log('\n=== DR-004 — PAS DE 0,25 ===')
   check('hors bareme refusee', isValidGrade(D(21), D(20)), false)
   check('negative refusee', isValidGrade(D('-1'), D(20)), false)
   check('0 valide', isValidGrade(D(0), D(20)), true)
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// CAS 10 — E3 : mode global, toutes les sous-matieres dispensees pour l'etape
+// ════════════════════════════════════════════════════════════════════════════
+console.log('\n=== E3 — DISPENSE TOTALE EN MODE GLOBAL ===')
+{
+  const sousMatieres = (dispense: [boolean, boolean]) => [
+    sec('Vocabulaire', 10, [], dispense[0]),
+    sec('Orthographe', 10, [], dispense[1]),
+  ]
+
+  // a. Note globale presente : la dispense l'emporte sur la note
+  const avecNote = computeSubject(subj('Francais', 'R1', 20, {
+    sections: sousMatieres([true, true]), globalScores: [D(12)],
+  }))
+  check('a. global, tout dispense, note 12 : etat', avecNote.state, 'exempted')
+  check('a. global, tout dispense, note 12 : numerateur', avecNote.numerator, D(0))
+  check('a. global, tout dispense, note 12 : denominateur', avecNote.denominator, D(0))
+  check('a. global, tout dispense, note 12 : ponderation', formatMaxScore(avecNote), '—')
+
+  // b. Sans note : deja exempted avant le correctif
+  const sansNote = computeSubject(subj('Francais', 'R1', 20, {
+    sections: sousMatieres([true, true]),
+  }))
+  check('b. tout dispense, sans note : etat', sansNote.state, 'exempted')
+  check('b. tout dispense, sans note : denominateur', sansNote.denominator, D(0))
+
+  // c. Dispense PARTIELLE en mode global : la note porte sur le bareme entier
+  const partielle = computeSubject(subj('Francais', 'R1', 20, {
+    sections: sousMatieres([true, false]), globalScores: [D(12)],
+  }))
+  check('c. global, dispense partielle : mode', partielle.mode, 'global')
+  check('c. global, dispense partielle : etat', partielle.state, 'noted')
+  check('c. global, dispense partielle : numerateur', partielle.numerator, D(12))
+  check('c. global, dispense partielle : denominateur', partielle.denominator, D(20))
+
+  // d. Mode sections : inchange
+  const sections = computeSubject(subj('Francais', 'R1', 20, {
+    sections: [sec('Vocabulaire', 10, [8], true), sec('Orthographe', 10, [9])],
+  }))
+  check('d. sections, dispense partielle : mode', sections.mode, 'sections')
+  check('d. sections, dispense partielle : numerateur', sections.numerator, D(9))
+  check('d. sections, dispense partielle : denominateur', sections.denominator, D(10))
+  const sectionsTout = computeSubject(subj('Francais', 'R1', 20, {
+    sections: [sec('Vocabulaire', 10, [8], true), sec('Orthographe', 10, [9], true)],
+  }))
+  check('d. sections, tout dispense : etat', sectionsTout.state, 'exempted')
+  check('d. sections, tout dispense : denominateur', sectionsTout.denominator, D(0))
 }
 
 // ────────────────────────────────────────────────────────────────────────────

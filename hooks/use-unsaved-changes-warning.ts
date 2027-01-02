@@ -23,12 +23,16 @@
  * @param hasUnsavedChanges  true = activer l'alerte, false = désactiver
  */
 import { useEffect } from "react";
+import { estSortieVolontaire } from "@/lib/session/gestionnaire";
 
 export function useUnsavedChangesWarning(hasUnsavedChanges: boolean): void {
   useEffect(() => {
     if (!hasUnsavedChanges) return;
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      // Lot A : la garde de session quitte elle-même la page (autre compte
+      // connecté) ; la saisie doit être effacée, sans question.
+      if (estSortieVolontaire()) return;
       // Standard moderne : preventDefault suffit pour déclencher l'alerte
       event.preventDefault();
       // Ancien standard (Chrome < 51, Safari < 13) : retourner une string

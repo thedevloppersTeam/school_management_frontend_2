@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useId, useRef } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -28,8 +28,21 @@ import {
 import type { ApiClassSession } from "@/lib/api/students"
 import type { AcademicYearStep } from "@/lib/api/dashboard"
 import type { ApiEnrollment } from "@/lib/api/grades"
-import { fetchEnrollments } from "@/lib/api/grades"
+import { fetchEntryEnrollments } from "@/lib/api/grades"
+import { presentAtStep } from "@/lib/departures/presence"
+import { LeftBadge } from "@/components/school/left-badge"
 import { cn } from "@/lib/utils"
+import { effetChangementSalle, type SelectionClasseSalle } from "@/lib/classes/selection"
+import { ClasseSalleSelect } from "@/components/school/classe-salle-select"
+import { ClasseSalleInfo } from "@/components/school/classe-salle-info"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { useUnsavedChangesWarning } from "@/hooks/use-unsaved-changes-warning"
+import { compterModifications, referencesApresEnregistrement } from "@/lib/comportement/modifications"
+// Lot A : un 401 des appels directs verrouille l'onglet ; la saisie reste en mémoire.
+import { signalerSiExpiree } from "@/lib/session/gestionnaire"
 
 // Types API
 
@@ -111,6 +124,17 @@ interface CPMSLBehaviorGridProps {
   yearId: string
   sessions: ApiClassSession[]
   steps: AcademicYearStep[]
+  /** Classe et salle, partagées avec les autres onglets de notes (chantier W2, T10). */
+  selection: SelectionClasseSalle
+  onSelectionChange: (next: SelectionClasseSalle) => void
+  /**
+   * Remonte le nombre d'élèves dont le comportement est modifié et non
+   * enregistré (BACKLOG W3). Même rôle que dans la grille de saisie : Radix
+   * démonte l'onglet inactif, la page doit savoir qu'il y a quelque chose à perdre.
+   */
+  onDirtyChange?: (count: number) => void
+  /** Signale un enregistrement en cours : la page bloque alors le changement d'onglet. */
+  onSavingChange?: (saving: boolean) => void
 }
 
 // Helpers
@@ -226,54 +250,46 @@ function createBehaviorEntry(
 
 // Composant
 
-export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGridProps) {
+export function CPMSLBehaviorGrid({
+  yearId, sessions, steps, selection, onSelectionChange, onDirtyChange, onSavingChange,
+}: CPMSLBehaviorGridProps) {
   const { toast } = useToast()
 
-  const [selectedSessionId, setSelectedSessionId] = useState("")
+  // ── Classe / Salle ──────────────────────────────────────────────────────
+  // Sélection tenue par la page et partagée entre les onglets (T10), choisie
+  // par ClasseSalleSelect. Plus d'état local de classe ni d'effet différé de
+  // synchronisation. L'étape reste propre à cet onglet.
+  // Chaîne vide = aucune salle : le chargement ci-dessous ne part pas sans salle.
+  const selectedSessionId = selection.sessionId ?? ""
   const [selectedStepId,    setSelectedStepId]    = useState("")
-  const [selectedClassTypeId, setSelectedClassTypeId] = useState("")
 
-  // Sync classType when sessions arrive or the session changes externally
-  useEffect(() => {
-    const nextClassTypeId = selectedSessionId
-      ? sessions.find(x => x.id === selectedSessionId)?.class.classType.id ?? ""
-      : ""
-
-    void Promise.resolve().then(() => {
-      setSelectedClassTypeId(current => current === nextClassTypeId ? current : nextClassTypeId)
-    })
-  }, [selectedSessionId, sessions])
-
-  const classTypeOptions = useMemo(() => {
-    const map = new Map<string, { id: string; name: string }>()
-    sessions.forEach(s => {
-      const ct = s.class?.classType
-      if (ct && !map.has(ct.id)) map.set(ct.id, { id: ct.id, name: ct.name })
-    })
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [sessions])
-
-  const salleOptions = useMemo(() => {
-    if (!selectedClassTypeId) return []
-    return sessions
-      .filter(s => s.class?.classType?.id === selectedClassTypeId)
-      .map(s => ({
-        sessionId: s.id,
-        // For tracked classes (NS3/NS4) the track code stands in as the "salle".
-        label: s.class.track?.code ?? s.class.letter ?? "",
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label))
-  }, [sessions, selectedClassTypeId])
-
-  function handleClassTypeChange(ctId: string) {
-    setSelectedClassTypeId(ctId)
-    setSelectedSessionId("")
-    setSelectedStepId("")
+  // Changement de classe ou de salle : l'étape est remise à zéro (comme
+  // avant), et tout ce qui appartient à la salle précédente est vidé AVANT un
+  // éventuel chargement (pas de mélange de salles, effetChangementSalle).
+  // Appelé seulement après la garde de saisie (guardContextChange, plus bas).
+  function handleSelectionChange(next: SelectionClasseSalle) {
+    if (effetChangementSalle(selection, next).viderAvant) {
+      setSelectedStepId("")
+      setEnrollments([])
+      setEntries(new Map())
+      setEntreesInitiales(new Map())
+    }
+    onSelectionChange(next)
   }
 
   const [attitudes,   setAttitudes]   = useState<ApiAttitude[]>([])
   const [enrollments, setEnrollments] = useState<ApiEnrollment[]>([])
   const [entries,     setEntries]     = useState<Map<string, BehaviorEntry>>(new Map())
+  // Valeurs de référence : celles chargées, puis celles effectivement
+  // enregistrées. Le compteur de modifications compare `entries` à elles.
+  const [entreesInitiales, setEntreesInitiales] = useState<Map<string, BehaviorEntry>>(new Map())
+
+  // Contexte affiché (salle, étape), lu par la fin d'un enregistrement : si
+  // l'écran a changé entre-temps, la fin ne touche ni aux références ni aux saisies.
+  const contexteAffiche = useRef({ sessionId: selectedSessionId, stepId: selectedStepId })
+  useEffect(() => {
+    contexteAffiche.current = { sessionId: selectedSessionId, stepId: selectedStepId }
+  }, [selectedSessionId, selectedStepId])
 
   const [loadingAttitudes, setLoadingAttitudes] = useState(false)
   const [loadingBehaviors, setLoadingBehaviors] = useState(false)
@@ -293,6 +309,7 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
       setLoadingAttitudes(true)
       try {
         const response = await fetch(`/api/attitudes?academicYearId=${yearId}`, { credentials: "include" })
+        signalerSiExpiree(response.status)
         const data = await response.json()
         if (!cancelled) setAttitudes(Array.isArray(data) ? data : [])
       } catch {
@@ -314,17 +331,25 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
     let cancelled = false
 
     void Promise.resolve().then(async () => {
+      if (cancelled) return
+      // Vider avant de charger : les saisies d'une autre salle ou d'une autre
+      // étape n'apparaissent jamais sous le nouvel en-tête.
+      setEnrollments([])
+      setEntries(new Map())
+      setEntreesInitiales(new Map())
       setLoadingBehaviors(true)
       try {
         const [enrs, behs] = await Promise.all([
-          fetchEnrollments(selectedSessionId),
+          // D-22 : actifs et partis ; un parti n'est proposé qu'aux étapes ≤ sa dernière étape suivie.
+          fetchEntryEnrollments(selectedSessionId),
           fetch(`/api/behaviors?classSessionId=${selectedSessionId}&stepId=${selectedStepId}`, { credentials: "include" })
-            .then(r => r.json())
+            .then(r => { signalerSiExpiree(r.status); return r.json() })
         ])
 
         if (cancelled) return
 
-        const enrollmentList: ApiEnrollment[] = Array.isArray(enrs) ? enrs : []
+        const enrollmentList: ApiEnrollment[] = (Array.isArray(enrs) ? enrs : [])
+          .filter((e) => presentAtStep(e, selectedStepId, steps))
         const behaviorList: ApiBehavior[]     = Array.isArray(behs) ? behs : []
 
         setEnrollments(enrollmentList)
@@ -335,6 +360,7 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
           newEntries.set(enr.id, createBehaviorEntry(enr, behaviorList, attitudes))
         })
         setEntries(newEntries)
+        setEntreesInitiales(newEntries)
       } catch {
         if (!cancelled) {
           toast({ title: "Erreur", description: "Impossible de charger les comportements", variant: "destructive" })
@@ -345,7 +371,7 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
     })
 
     return () => { cancelled = true }
-  }, [selectedSessionId, selectedStepId, attitudes, toast])
+  }, [selectedSessionId, selectedStepId, steps, attitudes, toast])
 
   // Pagination + recherche
 
@@ -399,6 +425,41 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
     return { total, entered, missing: total - entered, percent: total > 0 ? Math.round((entered / total) * 100) : 0 }
   }, [sortedEnrollments, entries])
 
+  // Modifications non enregistrées (BACKLOG W3)
+  //
+  // Même mécanisme que la grille de saisie des notes : un compteur, l'alerte
+  // native du navigateur, une garde sur les changements de contexte, et le
+  // compteur remonté à la page pour le changement d'onglet. L'unité est
+  // l'élève ; une fiche remise à l'identique ne compte plus.
+  const dirtyCount = useMemo(
+    () => compterModifications(entreesInitiales, entries),
+    [entreesInitiales, entries],
+  )
+  const hasUnsavedChanges = dirtyCount > 0
+
+  useEffect(() => { onDirtyChange?.(dirtyCount) }, [dirtyCount, onDirtyChange])
+  // Au démontage, la page ne doit pas rester bloquée sur un compte périmé.
+  useEffect(() => () => { onDirtyChange?.(0) }, [onDirtyChange])
+
+  useEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
+  useEffect(() => () => { onSavingChange?.(false) }, [onSavingChange])
+
+  // Fermeture d'onglet du navigateur, F5, saisie d'une URL.
+  useUnsavedChangesWarning(hasUnsavedChanges)
+
+  // Garde sur la classe, la salle et l'étape : sans modification, le
+  // changement s'applique ; sinon la fenêtre demande confirmation.
+  const [pendingContextChange, setPendingContextChange] =
+    useState<{ label: string; apply: () => void } | null>(null)
+
+  function guardContextChange(label: string, apply: () => void) {
+    if (!hasUnsavedChanges) {
+      apply()
+      return
+    }
+    setPendingContextChange({ label, apply })
+  }
+
   // Handlers
 
   function handleNumber(enrollmentId: string, field: NumericBehaviorField, value: string) {
@@ -451,6 +512,15 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
 
       let successCount = 0
       let errorCount = 0
+      // Contexte de départ : la fin de l'enregistrement ne s'applique à
+      // l'écran que s'il montre encore la même salle et la même étape.
+      const depart = { sessionId: selectedSessionId, stepId: selectedStepId }
+      const memeEcran = () =>
+        contexteAffiche.current.sessionId === depart.sessionId &&
+        contexteAffiche.current.stepId === depart.stepId
+      // Fiches effectivement enregistrées : elles deviennent les nouvelles
+      // références. Les fiches en échec restent comptées comme modifiées.
+      const enregistrees = new Map<string, BehaviorEntry>()
 
       for (const e of entriesToSave) {
         const body = buildBehaviorPayload(e, selectedStepId)
@@ -475,6 +545,7 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(updateBody),
             })
+            signalerSiExpiree(res.status)
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
           } else {
             const res = await fetch("/api/behaviors/create", {
@@ -482,9 +553,10 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(body),
             })
+            signalerSiExpiree(res.status)
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
             const created = await res.json().catch(() => null) as Partial<ApiBehavior> | null
-            if (created?.id) {
+            if (created?.id && memeEcran()) {
               setEntries(prev => {
                 const next  = new Map(prev)
                 const entry = next.get(e.enrollmentId)
@@ -494,10 +566,17 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
             }
           }
           successCount++
+          enregistrees.set(e.enrollmentId, e)
         } catch (error) {
           errorCount++
           console.error("[CPMSLBehaviorGrid] save behavior:", error)
         }
+      }
+
+      // Un échec, même total, ne remet pas le compteur à zéro : seules les
+      // fiches enregistrées changent de référence. Rien si l'écran a changé.
+      if (enregistrees.size > 0 && memeEcran()) {
+        setEntreesInitiales(prev => referencesApresEnregistrement(prev, enregistrees))
       }
 
       if (successCount > 0 && errorCount === 0) {
@@ -617,9 +696,10 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
   const selectedSession = sessions.find(s => s.id === selectedSessionId)
   const selectedStep    = steps.find(s => s.id === selectedStepId)
   const isLocked        = selectedStep ? !selectedStep.isCurrent : false
-  const sessionLabelStr = selectedSession
-    ? `${selectedSession.class?.classType?.name ?? ""} ${selectedSession.class?.letter ?? ""}`.trim()
-    : ""
+  // CLASSE et SALLE : deux champs, jamais fusionnes a l'affichage. Voir
+  // « La Regle des Deux Champs » dans DESIGN.md. L'en-tete les affiche avec
+  // ClasseSalleInfo.
+  const idEtape = useId()
 
   // Pagination footer
   function renderPaginationFooter() {
@@ -684,52 +764,45 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
       <Card className="border bg-card shadow-sm">
         <CardHeader className="pb-3">
           <CardTitle className="text-base font-semibold">Sélection</CardTitle>
-          <CardDescription>Classe et étape pour la saisie des comportements</CardDescription>
+          <CardDescription>Classe, salle et étape pour la saisie des comportements</CardDescription>
         </CardHeader>
         <Separator />
         <CardContent className="p-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Select value={selectedClassTypeId} onValueChange={handleClassTypeChange}>
-              <SelectTrigger>
-                <SelectValue placeholder="Classe" />
-              </SelectTrigger>
-              <SelectContent>
-                {classTypeOptions.map(ct => (
-                  <SelectItem key={ct.id} value={ct.id}>{ct.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {/* Classe puis Salle (T7), sélection partagée entre les onglets.
+                Gardées par la saisie non enregistrée, et inactives pendant un
+                enregistrement (`disabled` : `chargement` ne couvre que la Salle). */}
+            <ClasseSalleSelect
+              sessions={sessions}
+              value={selection}
+              onChange={handleSelectionChange}
+              garde={guardContextChange}
+              chargement={loadingBehaviors}
+              disabled={saving}
+            />
 
-            <Select
-              value={selectedSessionId}
-              onValueChange={v => { setSelectedSessionId(v); setSelectedStepId("") }}
-              disabled={!selectedClassTypeId}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder={selectedClassTypeId ? "Salle" : "Choisir d'abord une classe"} />
-              </SelectTrigger>
-              <SelectContent>
-                {salleOptions.map(opt => (
-                  <SelectItem key={opt.sessionId} value={opt.sessionId}>{opt.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select value={selectedStepId} onValueChange={setSelectedStepId} disabled={!selectedSessionId}>
-              <SelectTrigger>
-                <div className="flex items-center gap-2">
-                  {isLocked && <LockIcon className="h-4 w-4 text-warning-ink" />}
-                  <SelectValue placeholder="Étape" />
-                </div>
-              </SelectTrigger>
-              <SelectContent>
-                {steps.map(s => (
-                  <SelectItem key={s.id} value={s.id}>
-                    Étape {s.stepNumber}{s.isCurrent ? " (active)" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="space-y-1.5">
+              <label htmlFor={idEtape} className="text-xs font-medium text-muted-foreground">Étape</label>
+              <Select
+                value={selectedStepId}
+                onValueChange={v => guardContextChange("d'étape", () => setSelectedStepId(v))}
+                disabled={!selectedSessionId || saving}
+              >
+                <SelectTrigger id={idEtape}>
+                  <div className="flex items-center gap-2">
+                    {isLocked && <LockIcon className="h-4 w-4 text-warning-ink" />}
+                    <SelectValue placeholder="Sélectionner une étape" />
+                  </div>
+                </SelectTrigger>
+                <SelectContent>
+                  {steps.map(s => (
+                    <SelectItem key={s.id} value={s.id}>
+                      Étape {s.stepNumber}{s.isCurrent ? " (active)" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -802,15 +875,19 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
             <CardHeader className="pb-3">
               <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                 <div>
+                  {/* Le titre ne porte plus « Étape N - 1e AF A » : la classe
+                      et la salle sont deux champs, et les badges ci-dessous les
+                      disent chacun avec son étiquette. */}
                   <CardTitle className="text-base font-semibold">
-                    Étape {selectedStep?.stepNumber} - {sessionLabelStr}
+                    Étape {selectedStep?.stepNumber}
                   </CardTitle>
                   <CardDescription>
                     {filteredEnrollments.length} élève{filteredEnrollments.length > 1 ? "s" : ""} affiché{filteredEnrollments.length > 1 ? "s" : ""} sur {sortedEnrollments.length} - {kpis.entered} / {kpis.total} saisis
                   </CardDescription>
                   <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    <Badge variant="outline">Classe sélectionnée : {selectedSession?.class?.classType?.name ?? "-"}</Badge>
-                    <Badge variant="outline">Salle : {selectedSession?.class?.track?.code ?? selectedSession?.class?.letter ?? "-"}</Badge>
+                    {/* Classe et salle : ClasseSalleInfo, même format qu'avant (D8).
+                        La salle est la lettre, jamais un code de filière. */}
+                    <ClasseSalleInfo source={selectedSession} />
                     <Badge variant="outline">Étape : {selectedStep ? `Étape ${selectedStep.stepNumber}` : "-"}</Badge>
                     {isLocked && (
                       <Badge variant="outline" className="border-warning-border bg-warning-soft text-warning-ink">
@@ -902,8 +979,9 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
                                 </AvatarFallback>
                               </Avatar>
                               <div>
-                                <CardTitle className="text-sm font-semibold text-foreground">
+                                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                                   {getStudentName(enr)}
+                                  {enr.status === "DROPPED" && <LeftBadge leftAt={enr.leftAt} />}
                                 </CardTitle>
                                 <CardDescription className="text-xs">
                                   Code élève : {enr.student?.studentCode ?? "-"}
@@ -954,6 +1032,40 @@ export function CPMSLBehaviorGrid({ yearId, sessions, steps }: CPMSLBehaviorGrid
           </Card>
         </>
       )}
+
+      {/* Saisie non enregistrée : même fenêtre que la grille de saisie des
+          notes, au mot près (« comportement », « liste »). Copie assumée en
+          attendant un composant partagé (BACKLOG W4). */}
+      <AlertDialog
+        open={!!pendingContextChange}
+        onOpenChange={(o) => { if (!o) setPendingContextChange(null) }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {dirtyCount} comportement{dirtyCount > 1 ? "s" : ""} non
+              enregistré{dirtyCount > 1 ? "s" : ""}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Changer {pendingContextChange?.label} recharge la liste et efface{" "}
+              {dirtyCount > 1 ? "ces saisies" : "cette saisie"}.
+              Enregistrez d&apos;abord pour {dirtyCount > 1 ? "les" : "la"} conserver.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Revenir à la saisie</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                pendingContextChange?.apply()
+                setPendingContextChange(null)
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Abandonner {dirtyCount > 1 ? "les modifications" : "la modification"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

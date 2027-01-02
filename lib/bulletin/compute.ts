@@ -161,21 +161,6 @@ export function effectiveMaxScore(subject: SubjectInput): Decimal {
   return subject.maxScoreOverride ?? subject.maxScore
 }
 
-/**
- * Recupere de lib/bulletin-subject-entries.ts (module mort), ou il etait le
- * seul garde-fou du calcul. Detecte qu'une matiere declaree /60 a des
- * sous-matieres totalisant /80 : le denominateur du calcul devient douteux.
- */
-export function checkMaxScoreCoherence(
-  subjectMax: Decimal,
-  sectionsMax: Decimal,
-): string | undefined {
-  if (subjectMax.lte(0)) return `Bareme de la matiere invalide : /${subjectMax}`
-  if (sectionsMax.lte(0)) return `Somme des baremes de sous-matieres nulle`
-  if (subjectMax.equals(sectionsMax)) return undefined
-  return `Bareme a verifier : matiere /${subjectMax}, sous-matieres /${sectionsMax}`
-}
-
 /** DR-004 — une note doit etre un multiple de 0,25 et tenir dans le bareme. */
 export function isValidGrade(score: Decimal, maxScore: Decimal): boolean {
   if (score.isNegative()) return false
@@ -220,8 +205,15 @@ export function computeSubject(subject: SubjectInput): SubjectOutput {
 
   const maxScore = effectiveMaxScore(subject)
 
+  // En mode global, une dispense de TOUTES les sous-matieres pour l'etape vaut
+  // dispense de la matiere : elle l'emporte sur une note globale saisie. Sans
+  // cette regle, la note entrait au numerateur et le bareme au denominateur.
+  // Le mode sections n'est pas concerne : il aboutit deja a 'exempted' plus bas.
+  const allSectionsExempted =
+    subject.sections.length > 0 && subject.sections.every((s) => s.exempted)
+
   // ── Dispense de la matiere entiere : sort du numerateur ET du denominateur
-  if (subject.exempted) {
+  if (subject.exempted || (mode === 'global' && allSectionsExempted)) {
     return {
       classSubjectId: subject.classSubjectId,
       name: subject.name,
@@ -292,8 +284,10 @@ export function computeSubject(subject: SubjectInput): SubjectOutput {
     })
   }
 
-  const coherence = checkMaxScoreCoherence(maxScore, declaredSectionsMax)
-  if (coherence) warnings.push(`${subject.name} — ${coherence}`)
+  // D-45, D-O3 bis : le bareme d'une matiere a sous-matieres EST la somme de
+  // ses sous-matieres ; plus d'avertissement « Bareme a verifier » contre le
+  // bareme de la fiche (aligne sur la copie serveur). Seule reste la somme nulle.
+  if (declaredSectionsMax.lte(0)) warnings.push(`${subject.name} — Somme des baremes de sous-matieres nulle`)
 
   const anyNoted = sections.some((s) => s.state === 'noted')
   const allExempted =
@@ -441,6 +435,51 @@ export function computeGeneralAverage(stepAverages: Decimal[]): Decimal | null {
   if (stepAverages.length === 0) return null
   const sum = stepAverages.reduce<Decimal>((a, v) => a.plus(v), ZERO)
   return sum.dividedBy(stepAverages.length)
+}
+
+/**
+ * Moyenne d'une etape, ou `null` quand AUCUNE de ses trois rubriques n'a de
+ * denominateur.
+ *
+ * `computeStepAverage` ne renvoie jamais null : trois rubriques sans
+ * denominateur donnent trois contributions nulles, donc 0 — un chiffre, pas
+ * une absence. `null` n'est rendu que si les trois rubriques ont un
+ * denominateur nul : toutes les matieres de l'etape dispensees, ou etape sans
+ * matiere. Cette etape sort alors de la moyenne annuelle.
+ *
+ * Une etape SANS AUCUNE NOTE saisie n'est PAS ecartee (RP-24) : une note
+ * manquante garde son bareme au denominateur et compte 0 au numerateur
+ * (computeSubject), l'etape vaut donc 0 et entre dans la moyenne annuelle.
+ * Verrouille par le vecteur A2 de annual.vectors.json.
+ *
+ * La regle vivait chez l'appelant (`calculateBulletinAverages`) et s'arretait
+ * donc au bulletin. Elle appartient ici : c'est elle qui decide ce qui entre
+ * dans la moyenne annuelle.
+ */
+export function stepAverageOrNull(step: StepResult): Decimal | null {
+  const vide =
+    step.r1.average === null && step.r2.average === null && step.r3.average === null
+  return vide ? null : step.average
+}
+
+/**
+ * BR-002 — moyenne ANNUELLE : moyenne arithmetique des moyennes d'etapes, les
+ * etapes sans rien d'exploitable etant ecartees.
+ *
+ * Seul point de calcul de la moyenne annuelle. Les dispenses d'etape se
+ * retirent AVANT l'appel : une etape dont l'eleve est dispense ne figure pas
+ * dans `steps`, elle n'est pas ecartee ici par accident de denominateur nul.
+ *
+ * Tout reste en Decimal jusqu'au formatage. Le chemin precedent convertissait
+ * chaque moyenne d'etape en flottant avant de les moyenner, ce qui deplacait
+ * l'arrondi d'affichage des que la moyenne exacte tombait sur un demi-centieme
+ * (7,005 imprime « 7,00 » au lieu de « 7,01 »).
+ */
+export function computeAnnualAverage(steps: StepResult[]): Decimal | null {
+  const retenues = steps
+    .map(stepAverageOrNull)
+    .filter((a): a is Decimal => a !== null)
+  return computeGeneralAverage(retenues)
 }
 
 /**

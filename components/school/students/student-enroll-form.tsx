@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { clientFetch as apiFetch } from "@/lib/client-fetch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,7 +34,8 @@ import {
   UserIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { toMessage } from "@/lib/errors";
+import { envoyerPhotoDAnnee, PHOTO_CONSIGNE, PHOTO_FORMATS } from "@/lib/photos/envoi";
+import { inscrireEleve, messagesInscription, refusPhotoInscription } from "@/lib/photos/inscription";
 import { isNisuValid, normalizeNisu, NISU_RULE_LABEL } from "@/lib/nisu";
 import {
   type ApiCustomField,
@@ -47,7 +48,7 @@ import {
 export interface ClassSessionOption {
   id: string;
   name: string;
-  isTerminal: boolean; // classe terminale → filière obligatoire
+  hasTrack: boolean; // niveau à filière (ClassType.hasTrack) → filière obligatoire
 }
 
 interface TrackOption {
@@ -60,6 +61,11 @@ interface StudentEnrollFormProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   academicYearId: string;
+  /**
+   * Inscription terminée : la page ferme la fenêtre et recharge sa liste.
+   * Après une inscription avec avertissement (photo ou champs refusés), il
+   * n'est appelé qu'à la FERMETURE de la fenêtre (C1).
+   */
   onSuccess: () => void;
   trigger?: React.ReactNode;
 }
@@ -73,7 +79,7 @@ interface FormState {
   // le champ est optionnel et n'est alors pas envoye du tout.
   gender: "MALE" | "FEMALE" | "";
   classSessionId: string;
-  trackId: string; // filière — obligatoire si la classe est terminale
+  trackId: string; // filière — obligatoire si le niveau est à filière
   address: string;
   fatherName: string;
   motherName: string;
@@ -100,7 +106,8 @@ const EMPTY_FORM: FormState = {
   photo: null,
 };
 
-// ─── Constantes photo ──────────────────────────────────────────────────────
+// ─── Constantes des images de champs personnalisés ─────────────────────────
+// La photo de l'élève n'en dépend plus : elle suit lib/photos/envoi.ts (Q3).
 const PHOTO_MAX_SIZE_MB = 2;
 const PHOTO_MAX_SIZE_BYTES = PHOTO_MAX_SIZE_MB * 1024 * 1024;
 const PHOTO_ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/jpg", "image/webp"];
@@ -128,6 +135,13 @@ export function StudentEnrollForm({
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  // Élève inscrit, suites refusées (photo, champs personnalisés) : R11.
+  const [avertissements, setAvertissements] = useState<string[]>([]);
+  // C1 : un élève a été inscrit avec un avertissement. La liste ne se recharge
+  // qu'à la fermeture : recharger tout de suite rendait le squelette de la
+  // page, qui démontait ce formulaire et perdait l'avertissement.
+  const inscritARechargerRef = useRef(false);
+  const contenuRef = useRef<HTMLDivElement | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoSubmitting, setPhotoSubmitting] = useState(false);
@@ -168,7 +182,7 @@ export function StudentEnrollForm({
           data: Array<{
             id: string;
             class: {
-              classType: { name: string; isTerminal?: boolean };
+              classType: { name: string; hasTrack?: boolean };
               letter: string;
               track?: { code: string } | null;
             };
@@ -178,8 +192,8 @@ export function StudentEnrollForm({
             data
               .map((s) => ({
                 id: s.id,
-                name: `${s.class.classType.name} ${s.class.letter}${s.class.track ? ` ${s.class.track.code}` : ""}`,
-                isTerminal: s.class.classType.isTerminal === true,
+                name: `${s.class.classType.name} ${s.class.letter}`,
+                hasTrack: s.class.classType.hasTrack === true,
               }))
               .sort((a, b) => a.name.localeCompare(b.name)),
           );
@@ -189,7 +203,7 @@ export function StudentEnrollForm({
       .finally(() => setLoadingClasses(false));
   }, [open, academicYearId]);
 
-  // Filières disponibles (pour les classes terminales)
+  // Filières disponibles (pour les niveaux à filière)
   useEffect(() => {
     if (!open) return;
     fetch("/api/class-tracks", { credentials: "include" })
@@ -286,16 +300,10 @@ export function StudentEnrollForm({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Validation type
-    if (!PHOTO_ACCEPTED_TYPES.includes(file.type)) {
-      setPhotoError("Format invalide. Utilisez PNG ou JPG.");
-      e.target.value = "";
-      return;
-    }
-
-    // Validation taille
-    if (file.size > PHOTO_MAX_SIZE_BYTES) {
-      setPhotoError(`La photo ne doit pas dépasser ${PHOTO_MAX_SIZE_MB} Mo.`);
+    // Mêmes limites que la photo d'année (Q3) : 5 Mo ; JPG, PNG ou WEBP.
+    const refus = refusPhotoInscription(file);
+    if (refus) {
+      setPhotoError(refus);
       e.target.value = "";
       return;
     }
@@ -330,9 +338,10 @@ export function StudentEnrollForm({
   // ─── Validation ──────────────────────────────────────────────────────────
   const nisuValid = isNisuValid(form.nisu);
 
-  // La classe choisie est-elle terminale ? → filière obligatoire
-  const selectedClassIsTerminal =
-    classSessions.find((s) => s.id === form.classSessionId)?.isTerminal === true;
+  // Le niveau choisi est-il à filière ? → filière obligatoire. Ne pas lire
+  // isTerminal ici : il désigne une classe d'examen (RP-11c).
+  const selectedClassHasTrack =
+    classSessions.find((s) => s.id === form.classSessionId)?.hasTrack === true;
 
   const canSubmit =
     nisuValid &&
@@ -340,23 +349,18 @@ export function StudentEnrollForm({
     form.lastName.trim() !== "" &&
     form.birthDate !== "" &&
     form.classSessionId !== "" &&
-    (!selectedClassIsTerminal || form.trackId !== "") &&
+    (!selectedClassHasTrack || form.trackId !== "") &&
     form.fatherName.trim() !== "" &&
     form.motherName.trim() !== "" &&
     form.phone1.trim() !== "";
 
+  // Photo de l'année de l'inscription : une seule requête (lib/photos/envoi.ts),
+  // le serveur pose lui-même la photo de profil (lot A).
   const uploadPromotionPhoto = async (studentId: string, file: File): Promise<void> => {
-    const fd = new FormData();
-    fd.append("photo", file);
-    fd.append("studentId", studentId);
-    fd.append("academicYearId", academicYearId);
-    const res = await fetch("/api/promotion-photos/upload", {
-      method: "POST",
-      credentials: "include",
-      body: fd,
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.message || `Échec de l'envoi de la photo (HTTP ${res.status})`);
+    const issue = await envoyerPhotoDAnnee({ fichier: file, studentId, academicYearId });
+    if (!issue.ok) {
+      throw new Error(issue.sessionExpiree ? "la session a expiré pendant l'envoi" : issue.message);
+    }
   };
 
   const uploadCustomImage = async (file: File): Promise<string> => {
@@ -372,9 +376,13 @@ export function StudentEnrollForm({
     return data?.photoUrl ?? data?.imageUrl ?? "";
   };
 
-  // ─── Submit — un seul appel, transaction atomique côté backend ───────────
+  // ─── Submit — inscription (transaction côté backend), puis photo et champs ─
+  // L'inscription est la seule étape dont l'échec veut dire « non inscrit ».
+  // Ensuite, un refus de la photo ou des champs n'annule rien : l'élève est
+  // inscrit, le formulaire est vidé (un nouvel envoi ne peut pas le
+  // réinscrire) et l'avertissement dit ce qui manque (D5, R11).
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || submitting) return;
     const customPayloadBase = buildCustomPayload();
     if (customPayloadBase === null) {
       setApiError("Un ou plusieurs champs personnalisés obligatoires sont vides.");
@@ -384,69 +392,97 @@ export function StudentEnrollForm({
     setSubmitting(true);
     setApiError(null);
     setSuccessMsg(null);
+    setAvertissements([]);
+    const nom = `${form.firstName.trim()} ${form.lastName.trim()}`.trim();
+    const photoChoisie = photoFile;
 
     try {
-      const result = await apiFetch<{
-        enrollment?: { student?: { id?: string } };
-      }>("/api/students/enroll", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          nisu: normalizeNisu(form.nisu),
-          firstName: form.firstName.trim(),
-          lastName: form.lastName.trim(),
-          birthDate: form.birthDate,
-          // Sexe : omis du payload quand il n'est pas renseigne.
-          ...(form.gender && { gender: form.gender }),
-          classSessionId: form.classSessionId,
-          // Filière : envoyée uniquement pour une classe terminale
-          trackId: selectedClassIsTerminal ? form.trackId : null,
-          fatherName: form.fatherName.trim(),
-          motherName: form.motherName.trim(),
-          phone1: form.phone1.trim(),
-          phone2: form.phone2.trim(),
-          address: form.address.trim(),
-          parentsEmail: form.parentsEmail.trim(),
-        }),
+      const issue = await inscrireEleve({
+        inscrire: async () => {
+          const result = await apiFetch<{
+            enrollment?: { student?: { id?: string } };
+          }>("/api/students/enroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              nisu: normalizeNisu(form.nisu),
+              firstName: form.firstName.trim(),
+              lastName: form.lastName.trim(),
+              birthDate: form.birthDate,
+              // Sexe : omis du payload quand il n'est pas renseigne.
+              ...(form.gender && { gender: form.gender }),
+              classSessionId: form.classSessionId,
+              // Filière : envoyée uniquement pour un niveau à filière
+              trackId: selectedClassHasTrack ? form.trackId : null,
+              fatherName: form.fatherName.trim(),
+              motherName: form.motherName.trim(),
+              phone1: form.phone1.trim(),
+              phone2: form.phone2.trim(),
+              address: form.address.trim(),
+              parentsEmail: form.parentsEmail.trim(),
+            }),
+          });
+          const studentId = result?.enrollment?.student?.id;
+          if (!studentId) {
+            throw new Error("Le serveur n'a pas retourné l'identifiant de l'élève.");
+          }
+          return studentId;
+        },
+        envoyerPhoto: photoChoisie
+          ? async (studentId) => {
+              setPhotoSubmitting(true);
+              try {
+                await uploadPromotionPhoto(studentId, photoChoisie);
+              } finally {
+                setPhotoSubmitting(false);
+              }
+            }
+          : null,
+        enregistrerChamps: async (studentId) => {
+          const finalPayload: CustomValuePayload[] = [...customPayloadBase];
+          for (const group of customGroups) {
+            for (const field of group.fields) {
+              if (field.type !== "IMAGE" || !isFieldVisible(field)) continue;
+              const raw = customValues[field.id];
+              if (!(raw instanceof File)) continue;
+              const imageUrl = await uploadCustomImage(raw);
+              if (imageUrl) finalPayload.push({ fieldId: field.id, imageUrl });
+            }
+          }
+          if (finalPayload.length > 0) {
+            await apiFetch("/api/student-form-fields/values/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ studentId, values: finalPayload }),
+            });
+          }
+        },
       });
 
-      const studentId = result?.enrollment?.student?.id;
-      if (!studentId) {
-        throw new Error("Le serveur n'a pas retourné l'identifiant de l'élève.");
+      if (issue.etat === "ECHEC") {
+        // Élève NON inscrit : le formulaire garde la saisie pour la corriger.
+        setApiError(issue.message);
+        return;
       }
 
-      if (photoFile) {
-        setPhotoSubmitting(true);
-        await uploadPromotionPhoto(studentId, photoFile);
-        setPhotoSubmitting(false);
-      }
-
-      const finalPayload: CustomValuePayload[] = [...customPayloadBase];
-      for (const group of customGroups) {
-        for (const field of group.fields) {
-          if (field.type !== "IMAGE" || !isFieldVisible(field)) continue;
-          const raw = customValues[field.id];
-          if (!(raw instanceof File)) continue;
-          const imageUrl = await uploadCustomImage(raw);
-          if (imageUrl) finalPayload.push({ fieldId: field.id, imageUrl });
-        }
-      }
-
-      if (finalPayload.length > 0) {
-        await apiFetch("/api/student-form-fields/values/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ studentId, values: finalPayload }),
-        });
-      }
-
-      setSuccessMsg(`${form.firstName} ${form.lastName} inscrit(e) avec succès.`);
+      const messages = messagesInscription(issue, nom);
       setForm(EMPTY_FORM);
       setPhotoFile(null);
       setCustomValues({});
-      onSuccess();
-    } catch (err) {
-      setApiError(toMessage(err, "lors de l'inscription de l'élève"));
+      const input = document.getElementById("enroll-photo") as HTMLInputElement | null;
+      if (input) input.value = "";
+
+      if (messages.avertissements.length === 0) {
+        // Ferme et recharge, y compris pour une inscription avec avertissement
+        // faite plus tôt dans la même fenêtre.
+        inscritARechargerRef.current = false;
+        setSuccessMsg(`${nom} inscrit(e) avec succès.`);
+        onSuccess();
+        return;
+      }
+      inscritARechargerRef.current = true;
+      setSuccessMsg(messages.succes);
+      setAvertissements(messages.avertissements);
     } finally {
       setPhotoSubmitting(false);
       setSubmitting(false);
@@ -610,20 +646,31 @@ export function StudentEnrollForm({
     );
   };
 
+  // Avertissement visible sans défiler : le haut de la fenêtre revient à l'écran.
+  useEffect(() => {
+    if (avertissements.length > 0) contenuRef.current?.scrollTo({ top: 0 });
+  }, [avertissements]);
+
+  // Tous les moyens de fermer passent ici : bouton Annuler, croix, Échap,
+  // clic à l'extérieur (onOpenChange du Dialog).
   const handleClose = (v: boolean) => {
+    const recharger = !v && inscritARechargerRef.current;
     if (!v) {
+      inscritARechargerRef.current = false;
       setApiError(null);
       setSuccessMsg(null);
+      setAvertissements([]);
       setPhotoError(null);
     }
     onOpenChange(v);
+    if (recharger) onSuccess();
   };
 
   // ─── Render ──────────────────────────────────────────────────────────────
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <DialogContent ref={contenuRef} className="max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <DialogHeader>
           <DialogTitle className="font-serif text-2xl font-bold tracking-tight text-neutral-900 leading-tight">
             Inscrire un élève
@@ -646,6 +693,24 @@ export function StudentEnrollForm({
                 aria-hidden="true"
               />
               <span>{successMsg}</span>
+            </div>
+          )}
+
+          {/* ── Élève inscrit, suites refusées (R11) ─────────────────────── */}
+          {avertissements.length > 0 && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-soft p-3 font-sans text-sm text-warning-ink"
+            >
+              <AlertTriangleIcon
+                className="h-4 w-4 mt-0.5 flex-shrink-0"
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                {avertissements.map((a) => (
+                  <p key={a}>{a}</p>
+                ))}
+              </div>
             </div>
           )}
 
@@ -673,7 +738,7 @@ export function StudentEnrollForm({
                 <Label htmlFor="enroll-photo" className={FIELD_LABEL_CLASS}>
                   Photo
                   <span className={FIELD_HINT_CLASS}>
-                    optionnel — PNG ou JPG, max {PHOTO_MAX_SIZE_MB} Mo
+                    optionnel — {PHOTO_CONSIGNE}
                   </span>
                 </Label>
 
@@ -717,7 +782,7 @@ export function StudentEnrollForm({
                     <input
                       id="enroll-photo"
                       type="file"
-                      accept={PHOTO_ACCEPTED_TYPES.join(",")}
+                      accept={PHOTO_FORMATS.join(",")}
                       onChange={handlePhotoUpload}
                       className="sr-only"
                       aria-describedby="enroll-photo-error"
@@ -899,8 +964,8 @@ export function StudentEnrollForm({
               </Select>
             </div>
 
-            {/* Filière — uniquement pour les classes terminales (obligatoire) */}
-            {selectedClassIsTerminal && (
+            {/* Filière — uniquement pour les niveaux à filière (obligatoire) */}
+            {selectedClassHasTrack && (
               <div className="space-y-1.5">
                 <Label htmlFor="enroll-track" className={FIELD_LABEL_CLASS}>
                   Filière{" "}
@@ -908,7 +973,7 @@ export function StudentEnrollForm({
                     *
                   </span>
                   <span className="ml-2 text-xs text-neutral-500 font-normal">
-                    — classe terminale
+                    — niveau à filière
                   </span>
                 </Label>
                 <Select
@@ -933,7 +998,7 @@ export function StudentEnrollForm({
                 {tracks.length === 0 && (
                   <p className="text-xs text-error">
                     Aucune filière définie. Créez-en une avant d&apos;inscrire un
-                    élève en classe terminale.
+                    élève dans un niveau à filière.
                   </p>
                 )}
               </div>

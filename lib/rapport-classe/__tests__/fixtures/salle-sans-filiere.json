@@ -1,0 +1,219 @@
+{
+  "entete": {
+    "ecole": null,
+    "annee": {
+      "academicYearId": "fb0c0004-0000-4000-8000-000000000010",
+      "libelle": "VRC4-N"
+    },
+    "classe": {
+      "classTypeId": "fb0c0004-0000-4000-8000-000000000001",
+      "niveau": "VT-RC4 Niveau",
+      "classeExamen": false
+    },
+    "salle": {
+      "classSessionId": "fb0c0004-0000-4000-8000-000000000020",
+      "lettre": "A"
+    },
+    "etape": {
+      "stepId": "fb0c0004-0000-4000-8000-000000000012",
+      "nom": "Etape 1",
+      "numero": 1,
+      "examenBlanc": false,
+      "enCours": false,
+      "dateFin": "2001-01-31"
+    },
+    "statut": "CLOTUREE",
+    "dateDuJour": "2026-12-30"
+  },
+  "groupes": [
+    {
+      "cle": "none",
+      "filiere": null,
+      "matieres": [
+        {
+          "classSubjectId": "fb0c0004-0000-4000-8000-000000000301",
+          "subjectId": "fb0c0004-0000-4000-8000-000000000101",
+          "nom": "VT-RC4 Matiere 1",
+          "rubrique": "R1",
+          "moyenneClasse": "6",
+          "bareme": "20",
+          "moyenneAuBareme": "12",
+          "baremeHeterogene": false
+        },
+        {
+          "classSubjectId": "fb0c0004-0000-4000-8000-000000000302",
+          "subjectId": "fb0c0004-0000-4000-8000-000000000102",
+          "nom": "VT-RC4 Matiere 2",
+          "rubrique": "R2",
+          "moyenneClasse": "5.3333333333333333333",
+          "bareme": "10",
+          "moyenneAuBareme": "5.3333333333333333333",
+          "baremeHeterogene": false
+        },
+        {
+          "classSubjectId": "fb0c0004-0000-4000-8000-000000000303",
+          "subjectId": "fb0c0004-0000-4000-8000-000000000103",
+          "nom": "VT-RC4 Matiere 3",
+          "rubrique": "R3",
+          "moyenneClasse": "6",
+          "bareme": "10",
+          "moyenneAuBareme": "6",
+          "baremeHeterogene": false
+        }
+      ],
+      "eleves": [
+        {
+          "enrollmentId": "fb0c0004-0000-4000-8000-000000003001",
+          "nom": "Eleve-01",
+          "prenom": "Fictif",
+          "codeFiliere": null,
+          "statut": "ACTIVE",
+          "dateDepart": null,
+          "mention": "REUSSI",
+          "rang": 1,
+          "moyenne": "8",
+          "moyenneArrondie": "8.00",
+          "lettre": "B+",
+          "cases": [
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000301",
+              "etat": "NOTEE",
+              "note": "16",
+              "bareme": "20"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000302",
+              "etat": "NOTEE",
+              "note": "8",
+              "bareme": "10"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000303",
+              "etat": "NOTEE",
+              "note": "8",
+              "bareme": "10"
+            }
+          ]
+        },
+        {
+          "enrollmentId": "fb0c0004-0000-4000-8000-000000003002",
+          "nom": "Eleve-02",
+          "prenom": "Fictif",
+          "codeFiliere": null,
+          "statut": "ACTIVE",
+          "dateDepart": null,
+          "mention": "ECHEC",
+          "rang": 2,
+          "moyenne": "6",
+          "moyenneArrondie": "6.00",
+          "lettre": "C",
+          "cases": [
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000301",
+              "etat": "NOTEE",
+              "note": "12",
+              "bareme": "20"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000302",
+              "etat": "NOTEE",
+              "note": "6",
+              "bareme": "10"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000303",
+              "etat": "NOTEE",
+              "note": "6",
+              "bareme": "10"
+            }
+          ]
+        },
+        {
+          "enrollmentId": "fb0c0004-0000-4000-8000-000000003003",
+          "nom": "Eleve-03",
+          "prenom": "Fictif",
+          "codeFiliere": null,
+          "statut": "ACTIVE",
+          "dateDepart": null,
+          "mention": "INCOMPLET",
+          "rang": null,
+          "moyenne": "3.5",
+          "moyenneArrondie": "3.50",
+          "lettre": "E",
+          "cases": [
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000301",
+              "etat": "NOTEE",
+              "note": "8",
+              "bareme": "20"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000302",
+              "etat": "MANQUANTE",
+              "note": "2",
+              "bareme": "10"
+            },
+            {
+              "classSubjectId": "fb0c0004-0000-4000-8000-000000000303",
+              "etat": "NOTEE",
+              "note": "4",
+              "bareme": "10"
+            }
+          ]
+        }
+      ],
+      "statistiques": {
+        "inscrits": 3,
+        "evalues": 2,
+        "reussis": 1,
+        "echecs": 1,
+        "incomplets": 1,
+        "nonEvalues": 0,
+        "dispensesEtape": 0,
+        "tauxReussite": "0.5",
+        "moyenne": "5.8333333333333333333",
+        "mediane": "6",
+        "minimum": "3.5",
+        "maximum": "8"
+      },
+      "repartition": {
+        "A+": 0,
+        "A": 0,
+        "B+": 1,
+        "B": 0,
+        "C+": 0,
+        "C": 1,
+        "D": 0,
+        "E": 1
+      }
+    }
+  ],
+  "salle": {
+    "statistiques": {
+      "inscrits": 3,
+      "evalues": 2,
+      "reussis": 1,
+      "echecs": 1,
+      "incomplets": 1,
+      "nonEvalues": 0,
+      "dispensesEtape": 0,
+      "tauxReussite": "0.5",
+      "moyenne": "5.8333333333333333333",
+      "mediane": "6",
+      "minimum": "3.5",
+      "maximum": "8"
+    },
+    "repartition": {
+      "A+": 0,
+      "A": 0,
+      "B+": 1,
+      "B": 0,
+      "C+": 0,
+      "C": 1,
+      "D": 0,
+      "E": 1
+    }
+  },
+  "departsACompleter": [],
+  "avertissements": []
+}

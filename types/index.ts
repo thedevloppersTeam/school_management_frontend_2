@@ -9,7 +9,6 @@ export interface User {
   id: string;
   username: string;
   email: string;
-  type: UserRole;
   firstname?: string;
   lastname?: string;
   birthDate?: string;
@@ -97,7 +96,10 @@ export interface ClassTrack {
 export interface ClassType {
   id: string;
   name: string;
+  /** Classe d'EXAMEN (examen blanc, bulletin d'examen). */
   isTerminal: boolean;
+  /** Niveau à FILIÈRE : filière obligatoire à l'inscription (RP-11c). */
+  hasTrack: boolean;
 }
 
 export interface Class {

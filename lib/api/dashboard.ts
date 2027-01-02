@@ -2,7 +2,7 @@
  * lib/api/dashboard.ts
  * Fonctions fetch pour le tableau de bord.
  * Toutes les requêtes passent par les API routes Next.js (/api/...)
- * qui proxyfient vers https://apicpmsl.stelloud.cloud
+ * qui proxyfient vers le backend (BACKEND_URL)
  */
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -26,6 +26,8 @@ export interface AcademicYearStep {
   endDate: string
   academicYearId: string
   isCurrent: boolean  // ← source de vérité pour le statut ouvert/clôturé
+  /** Étape d'examen blanc (RS-06, pose manuelle — D3). */
+  isExamBlanc?: boolean
 }
 
 export interface ClassSession {
@@ -33,8 +35,16 @@ export interface ClassSession {
   class: {
     id: string
     letter: string
-    classType: { id: string; name: string; isTerminal: boolean }
-    track?: { id: string; name: string; code: string }
+    classType: { id: string; name: string; isTerminal: boolean; hasTrack: boolean; levelOrder?: number | null }
+    // Pas de `track` ici : une SALLE n'a pas de filiere. Le modele ne la porte
+    // ni sur `Class` ni sur `ClassSession` — elle vit sur l'inscription de
+    // chaque eleve (`Enrollment.trackId`) et sur la matiere
+    // (`ClassSubject.trackId`). Une meme salle heberge donc plusieurs filieres.
+    //
+    // Le champ a existe ici, declare optionnel, et une dizaine d'endroits
+    // construisaient un libelle de classe en le lisant. Le backend ne l'a
+    // jamais envoye : toutes ces branches etaient mortes et le suffixe de
+    // filiere toujours vide. Le retirer du type empeche de les reecrire.
   }
   academicYear: { id: string; name: string; yearString?: string | null }
   displayName?: string
@@ -85,6 +95,23 @@ export async function fetchClassSessions(academicYearId: string): Promise<ClassS
   return apiFetch<ClassSession[]>(`/api/class-sessions?academicYearId=${academicYearId}`)
 }
 
+/**
+ * Jours fériés d'une année scolaire, liste complète triée par date.
+ * Réponse brute : la validation de chaque élément appartient à
+ * `lib/calendar/from-holidays.ts`, qui écarte et compte les entrées illisibles.
+ */
+export async function fetchHolidays(academicYearId: string): Promise<unknown> {
+  return apiFetch<unknown>(`/api/academic-years/${academicYearId}/holidays`)
+}
+
+/**
+ * Événements scolaires d'une année, liste complète triée par date.
+ * Réponse brute, validée par `lib/calendar/from-events.ts`.
+ */
+export async function fetchSchoolEvents(academicYearId: string): Promise<unknown> {
+  return apiFetch<unknown>(`/api/academic-years/${academicYearId}/events`)
+}
+
 /** Récupère le nombre d'élèves inscrits (ACTIVE) pour une session de classe */
 export async function fetchEnrollmentCount(classSessionId: string): Promise<number> {
   const enrollments = await apiFetch<Enrollment[]>(
@@ -93,11 +120,10 @@ export async function fetchEnrollmentCount(classSessionId: string): Promise<numb
   return enrollments.length
 }
 
-/** Retourne le nom affiché d'une session de classe */
+/** Retourne le nom affiché d'une session de classe. Ex. « NS3 A ». */
 export function getClassSessionName(session: ClassSession): string {
-  const { classType, letter, track } = session.class
-  const trackCode = track ? ` ${track.code}` : ''
-  return `${classType.name} ${letter}${trackCode}`
+  const { classType, letter } = session.class
+  return `${classType.name} ${letter}`
 }
 
 /**

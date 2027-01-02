@@ -320,6 +320,13 @@ répète. *Les initiales d'avatar sortent de cette exception depuis le
 sous le seuil texte de 4,5:1. Elles sont en blanc (5,11:1). Une règle qui
 autorise un usage illisible est pire qu'une règle absente.*
 
+*Exception bornée, ajoutée le 8 novembre 2026 (décision D-44, palette
+PALETTE-CAL-2) : le pas `secondary-700` (bronze, `#7A6E50`) est admis
+**uniquement** comme pastille de catégorie du calendrier scolaire. Ce n'est pas
+l'or du sceau : l'or plein (`vieil-or`, `vieil-or-clair`) reste réservé au
+sceau, et tout autre usage de la rampe `secondary` reste une faute. Le détail
+est dans « L'exception du calendrier », sous la Règle de la Rareté.*
+
 **La Règle du Papier.** Le fond de page est `hsl(40 14% 98%)` et les fiches sont
 `#FFFFFF`. Jamais l'inverse, jamais les deux en blanc. C'est ce delta de 2 % qui
 donne la profondeur, pas l'ombre.
@@ -332,6 +339,34 @@ brute. *Dette résorbée le 14 septembre 2026 : les 491 classes de palette brute
 rôles. Il n'en reste aucune. Le retour d'une de ces classes est désormais une
 régression, pas un héritage.*
 
+**La rampe `neutral` existe, et ce document l'ignorait.** *Constat du
+15 septembre 2026.* `tailwind.config.js:105-117` définit une rampe `neutral`
+propre au projet — `#FAFAF8` à `#1E1A17`, chaude, accordée au papier crème et
+sans rapport avec le gris bleuté de Tailwind. `.impeccable/design.json` la
+connaît, et c'est pourquoi le détecteur ne la signale pas. Mais **elle
+n'apparaissait nulle part ici**, si bien qu'une revue pouvait la prendre pour
+une palette brute et vouloir la bannir à tort.
+
+Elle compte **330 occurrences dans 16 fichiers**. Son statut : *tolérée, non
+recommandée*. Les rôles sémantiques — `background`, `card`, `muted`,
+`muted-foreground`, `foreground`, `border` — restent la bonne réponse, parce
+qu'eux seuls suivent le thème. Une valeur de rampe ne s'écrit que là où un rôle
+n'existe pas, et jamais pour signaler un état. **Sur toute surface neuve ou
+refondue, les rôles s'imposent** ; la migration des 330 est un chantier à part,
+consigné au backlog.
+
+**Un détecteur propre ne prouve pas une palette propre.** *Constat du
+15 septembre 2026.* La règle `design-system-color` lit les couleurs
+hexadécimales écrites en `style` en ligne, mais **pas** celles écrites en valeur
+arbitraire Tailwind — `bg-[#2C4A6E]` passe le scan, `style={{ color:
+'#2C4A6E' }}` est signalé, pour la **même** couleur. `cpmsl-grades-grid.tsx`
+rendait `[]` au détecteur tout en portant quatre de ces hex, dont un bleu absent
+de ce document comme de `.impeccable/design.json`. Le motif comptait **63
+lignes** dans `components/` + `app/` au moment du constat ; il en reste **60**
+après le nettoyage de cette grille. Avant de conclure qu'une surface est
+conforme, compléter le scan par
+`grep -rE '\[#[0-9a-fA-F]{3,8}\]' --include=*.tsx components app`.
+
 **La Règle de la Rareté.** La couleur ne dit qu'une chose : **un état**. Ce qui
 rapporte une *mesure* — un effectif, une moyenne, une médiane, un taux, une
 étape — est neutre : `text-primary` sur `bg-primary/10`. Sept teintes
@@ -341,6 +376,69 @@ sarcelle, et « Moyenne classe » en ambre, qui laissait croire à une alerte l�
 il n'y avait qu'un chiffre). Elles sont neutres depuis le 14 septembre 2026.
 C'est la rareté qui donne sa force à l'alerte : si tout est coloré, plus rien
 n'alerte.
+
+**L'exception du calendrier : la couleur d'identité de catégorie.** *Ajoutée
+le 8 novembre 2026 (décision D-44, palette PALETTE-CAL-2).* Le calendrier
+scolaire est le seul endroit du produit où une couleur ne signale pas un état.
+Elle aide à reconnaître d'un coup d'œil une catégorie de la légende d'une
+année. L'exception est bornée, et chacune de ses limites est une règle.
+
+1. **La couleur n'est jamais seule.** Elle accompagne toujours le libellé de la
+   légende, écrit en encre (`text-foreground`), jamais en couleur. Retirer
+   toutes les couleurs ne fait perdre aucune information (WCAG 1.4.1). Le
+   libellé porte l'identité de la catégorie, et la couleur ne fait que
+   l'appuyer. Plusieurs catégories peuvent partager une couleur.
+2. **Une seule forme : la pastille.** Un carré plein de 10 px, rayon 2 px,
+   placé avant le libellé et masqué aux lecteurs d'écran (`aria-hidden`).
+   Jamais un texte coloré, un fond de ligne ou de carte, une bordure ni un
+   badge. **Aucune icône de catégorie.**
+3. **Trois jetons, nommés comme la charte** (tableau ci-dessous). Aucun ne
+   reprend la valeur ni le nom d'un état (`succes`, `avertissement`, `erreur`,
+   `information`) ni de `destructif` : une catégorie ne doit jamais se lire
+   comme une alerte. `bleu-ardoise` en est exclu parce qu'il est la couleur de
+   l'action. La rampe `neutral` en est exclue **comme jeton** : le rendu
+   neutre est réservé à la ligne sans couleur et au jeton inconnu (point 6).
+   Il n'existe aucun nom de jeton « neutre ».
+4. **Une exception bornée à la Règle du Sceau.** Le pas `secondary-700`,
+   bronze, est admis **seulement** comme pastille de catégorie du calendrier.
+   L'or plein (`vieil-or`, `vieil-or-clair`) reste réservé au sceau, et tout
+   autre usage de la rampe `secondary` reste une faute.
+5. **Le contraste est vérifié.** Chaque pastille donne au moins 3:1 sur la
+   fiche, sur le papier et sur la sourdine (WCAG 1.4.11). Le libellé, en encre,
+   dépasse 18:1 (WCAG 1.4.3). Les rapports sont recalculés à chaque
+   modification d'une rampe.
+6. **Le rendu neutre n'est jamais une erreur.** Il sert à deux cas, rendus à
+   l'identique : une ligne **sans couleur** (aucun jeton, choisi par
+   l'administrateur : option « Sans couleur ») et un jeton que l'interface **ne
+   connaît pas** (nom inconnu, ou chaîne vide). Un carré sans remplissage,
+   bordé de 1 px en `muted-foreground` (4,83:1 sur la fiche, 4,40:1 sur la
+   sourdine), avec son libellé. Aucun message d'erreur ni d'avertissement.
+   *Complété le 8 novembre 2026 (décision D-44 sur la ligne sans couleur).*
+7. **Un nom de jeton ne se retire jamais.** La base stocke le nom, pas la
+   couleur. Un jeton peut cesser d'être proposé, mais il garde sa
+   correspondance ici pour toujours. Un jeton nouveau s'ajoute en fin de liste,
+   avec ses mesures.
+8. **La portée est fermée** : la légende d'une année, la saisie des entrées et
+   les cartes du calendrier du tableau de bord. L'exception ne s'étend à aucun
+   autre écran.
+
+| Jeton | Nom affiché | Classe | Valeur | sur la fiche | sur le papier | sur la sourdine |
+|---|---|---|---|---|---|---|
+| `ardoise-profonde` | Ardoise | `bg-primary-800` | `#2A3740` | 12,22:1 | 11,72:1 | 11,11:1 |
+| `primary-400` | Bleu clair | `bg-primary-400` | `#6B8FA8` | 3,43:1 | 3,29:1 | 3,12:1 |
+| `secondary-700` | Bronze | `bg-secondary-700` | `#7A6E50` | 5,03:1 | 4,83:1 | 4,58:1 |
+
+La correspondance entre un jeton et sa classe vit à un seul endroit du code,
+`lib/calendar-v2/palette.ts`. Aucun code ne relie un jeton à une catégorie : la
+couleur appartient à la ligne de légende de chaque année, et l'administrateur
+la choisit.
+
+*Limite connue* : `primary-400` et `secondary-700` ont presque la même clarté
+(1,47:1 entre elles). La teinte, bleu contre brun, les sépare, et elle résiste
+aux daltonismes rouge-vert. *Thème sombre* : il n'est pas servi. S'il l'est un
+jour, `ardoise-profonde` passe à `primary-200` et `secondary-700` à
+`secondary-600`, pour tenir 3:1 sur les fonds sombres. Les noms ne changent
+pas.
 
 ## Typography
 
@@ -476,9 +574,44 @@ par une quinzaine de matières, une colonne par sous-matière — se compose en
 `px-2 py-1` (8 × 4 px) pour la cellule courante et `px-3 py-1.5` (12 × 6 px)
 pour les en-têtes, en corps 10–11 px, avec `tabular-nums` sur toute colonne de
 chiffres, des largeurs de colonne plancher (`min-w-[…]`) et des en-têtes
-collants. C'est ce que font déjà `cpmsl-grades-grid.tsx` et
-`grades-view-content.tsx`, et c'est la bonne réponse : appliquer 24 px dans une
-grille produirait un écran illisible sur lequel personne ne peut saisir.
+collants. Appliquer 24 px dans une grille produirait un écran illisible sur
+lequel personne ne peut saisir.
+
+*Ce paragraphe citait `cpmsl-grades-grid.tsx` et `grades-view-content.tsx`
+comme exemples de cette densité. C'était faux : au 15 septembre 2026, la grille
+de saisie composait ses cellules en `h-10 … text-base`, soit un contrôle de
+40 px et un corps de 15 px, pour une ligne de 65 px. Un document qui donne pour
+acquis un état que le code ne tient pas est pire qu'un document muet — personne
+ne va vérifier ce qui est déjà présenté comme fait.*
+
+**Deux valeurs à trancher, laissées ouvertes ici plutôt que tranchées en
+silence.** La passe du 15 septembre 2026 a ramené `cpmsl-grades-grid.tsx` à
+`px-2 py-1`, contrôle `h-7`, en-tête `h-9` à fond opaque : **ligne de 37 px**,
+contre 65 avant et 28 annoncés ici.
+
+1. **28 px de hauteur de ligne est inatteignable avec les valeurs prescrites
+   par ce même paragraphe.** `py-1` (4 px haut et bas) autour d'un contrôle
+   n'atteint 28 px que si le contrôle mesure 20 px — sous le seuil utilisable
+   pour un champ de saisie. Les deux chiffres de ce document se contredisent :
+   il faut abandonner l'un des deux. **Arbitrage encore ouvert au
+   15 septembre 2026.**
+
+### La Règle de la Valeur Lisible
+
+*Tranchée le 15 septembre 2026.*
+
+Sur une surface de données, la bande 10–11 px vaut pour le **texte de service** :
+nom, code, barème, libellé de colonne, mention d'état. **La valeur saisie ou
+mesurée en sort** — elle se compose à 13 px (`text-sm`), en `tabular-nums`.
+
+C'est la donnée que l'administratrice relit pour se vérifier après l'avoir tapée.
+À 11 px, une note serait moins lisible que le nom d'élève qu'elle accompagne :
+l'objet de l'écran deviendrait le moins visible de la ligne. La densité se paie
+sur ce qui entoure la donnée, jamais sur la donnée.
+
+Appliqué à `cpmsl-grades-grid.tsx` et à
+`grades/[enrollmentId]/page.tsx` : champ `h-7`, corps 13 px, tout le reste de la
+ligne en 12 px ou moins.
 
 **Grilles.** Une colonne par défaut, puis : `lg:grid-cols-4` pour les rangées
 d'indicateurs (le motif dominant), `md:grid-cols-2` pour les formulaires,
@@ -668,6 +801,80 @@ hausse le ton, mais par l'accumulation de détails justes.
 - **Focus :** l'anneau de 1 px reste la règle ; il ne doit pas déplacer la
   cellule ni élargir la ligne.
 
+### La Règle des Deux Champs
+
+*Tranchée le 18 septembre 2026.*
+
+Partout où l'utilisateur **lit une donnée**, la classe et la salle sont **deux
+champs distincts et étiquetés** : deux colonnes de tableau, deux badges, deux
+lignes de fiche, « Classe : 1e AF » et « Salle : A ». Jamais « 1e AF A ».
+
+Une chaîne fusionnée ne se trie pas par salle, ne se filtre pas par niveau et ne
+se relit pas : elle oblige chaque écran suivant à la redécouper au motif pour
+retrouver ce qu'elle contenait. C'est ce qui s'est produit — dix-neuf sites de
+composition, cinq copies locales de la même logique, huit libellés écrits en
+dur, et des divergences qu'aucune règle ne permettait d'arbitrer.
+
+**La fusion n'est admise que dans quatre cas, et nulle part ailleurs :** valeur
+d'option de liste, clé de tri ou de recherche, nom de fichier exporté, prose de
+confirmation. Elle y garde son point unique, `getClassSessionName`
+(`lib/api/dashboard.ts`). Une chaîne fusionnée qui atterrit dans une cellule de
+tableau est un défaut, même si elle se lit bien. Les pages de notes font
+exception, dans le sens le plus strict : voir « Pages de notes » ci-dessous.
+
+`getClassSessionName` n'est donc **pas un vestige à supprimer** : une valeur
+d'option (`SelectItem`), un comparateur de tri et un nom de fichier PDF exporté
+ont besoin d'une chaîne unique, et il vaut mieux qu'ils partagent celle-là que
+d'en recomposer chacun la sienne. La passe suivante ne le remplace pas par
+`libelleClasseSalle` : les deux fonctions répondent à deux besoins distincts.
+
+**Pages de notes : pas de fusion, même dans une liste.** *Précisé le 6 novembre
+2026.* Sur les quatre onglets de la page Notes (Saisie, Avancement,
+Consultation, Comportement), la fusion n'est admise **nulle part**, pas même en
+valeur d'option : on choisit d'abord la **classe**, puis la **salle** parmi les
+salles de cette classe, dans deux listes distinctes. La liste Salle reste
+désactivée tant qu'aucune classe n'est choisie et se vide au changement de
+classe. Les classes suivent l'ordre du cursus (`levelOrder`), puis les niveaux
+sans rang par nom. Une classe à salle unique la préremplit, sauf en filtre :
+chaque liste y commence par « Toutes », et un changement de classe remet la
+salle à « Toutes les salles ». Le composant de référence est `ClasseSalleSelect`
+(`components/school/classe-salle-select.tsx`), sur la logique pure de
+`lib/classes/selection.ts`. L'en-tête affiche « Classe : » et « Salle : » en
+deux badges, avec `ClasseSalleInfo` (`components/school/classe-salle-info.tsx`).
+Ailleurs (archives, promotion, MENFP, rapports, inscriptions), les quatre cas
+admis ci-dessus restent inchangés.
+
+*État des quatre onglets (chantier W2, 6 novembre 2026).*
+- **Saisie**, **Consultation** et **Comportement** partagent la même classe et
+  la même salle (l'étape reste propre à chaque onglet) ; leur en-tête porte les
+  deux badges `ClasseSalleInfo`.
+- **Avancement** liste toutes les salles d'une étape, classe et salle en **deux
+  colonnes** de tableau ; il les filtre par `ClasseSalleSelect` en mode filtre,
+  un filtre propre à l'onglet, qui ne touche pas la sélection partagée. Sa
+  recherche texte compare la classe et la salle **séparément**
+  (`lib/classes/avancement.ts`) : aucun libellé fusionné, pas même comme clé de
+  recherche ; une recherche d'un seul caractère ne compare que la salle.
+
+**La filière n'entre jamais dans un libellé de classe ou de salle.** Une salle
+n'a pas de filière : le modèle ne la porte ni sur `Class` ni sur
+`ClassSession` — elle appartient à l'inscription de l'élève, et une même salle
+en héberge plusieurs. La filière s'affiche comme un champ à elle, sous le nom de
+l'élève ou dans sa propre colonne. Un repli du type « code de filière à défaut
+de lettre » affiche une salle qui n'existe pas.
+
+**Un seul mot pour l'action de création : « salle ».** L'écran de configuration
+disait « Ajouter salle » au fondamental, « Ajouter une classe » en NS1/NS2 et
+« Ajouter filière » en NS3/NS4, pour un formulaire qui, dans les trois cas, ne
+demande qu'une lettre. Trois mots pour un seul geste, dont un faux. Le libellé
+d'action, le titre de la modale et l'en-tête de la colonne de comptage disent
+tous « salle », quel que soit le niveau.
+
+**Application.** Les deux valeurs se composent en un seul point,
+`libelleClasseSalle` (`lib/classes/labels.ts`), qui rend `{ classe, salle }` —
+deux chaînes, vides quand la donnée manque. Le texte de remplacement
+(« Aucune classe », « — ») appartient à l'écran, qui seul sait ce que l'absence
+veut dire à cet endroit.
+
 ### Signature Component — Le Sceau (`SchoolLogo`)
 Carré plein `#2A3740`, coins 14 px, ombre douce `0 4px 12px rgba(42,55,64,.15)`,
 glyphe « SL » en Libre Baskerville gras `#C3B594`. Deux tailles : 40 px (glyphe
@@ -723,6 +930,10 @@ autre module change d'où viennent les chiffres, pas la mise en page.
 - **Do** composer le vertical avec 24 px entre sections et 16 px à l'intérieur.
 - **Do** appeler le backend via les gestionnaires de route `app/api/**` : la
   couche visuelle ne parle jamais au serveur en direct.
+- **Do** présenter la classe et la salle comme deux champs étiquetés, composés
+  par `libelleClasseSalle` (`lib/classes/labels.ts`).
+- **Do**, sur les pages de notes, faire choisir la classe puis la salle avec
+  `ClasseSalleSelect`, et afficher l'en-tête avec `ClasseSalleInfo`.
 
 ### Don't:
 - **Don't** modifier le gabarit du bulletin imprimé, sous aucun prétexte visuel.
@@ -756,6 +967,10 @@ autre module change d'où viennent les chiffres, pas la mise en page.
   hexadécimal dans un composant d'interface — le sceau excepté.
 - **Don't** ajouter un troisième pas d'espacement vertical à côté de 24 px et
   16 px sans raison explicite.
+- **Don't** afficher « 1e AF A » en une seule chaîne dans une colonne, une fiche
+  ou un badge, ni y accoler une filière. La fusion ne sert qu'à une option de
+  liste, une clé de tri, un nom de fichier ou une phrase — **sauf sur les pages
+  de notes**, où elle n'est admise nulle part, pas même en option de liste.
 
 ### Écarts connus au 14 septembre 2026
 
@@ -797,3 +1012,51 @@ pas de ce document.
 | `text-xs` (12 px) et `text-sm` (13 px) separes par 1 px portent les deux roles les plus frequents (709 usages) | l'echelle elle-meme | hierarchie | ouvert — ecarter les deux pas toucherait 709 noeuds et contredirait la rampe declaree. **Arbitrage a rendre**, pas un defaut a corriger seul |
 | Les deux routes d'impression n'ont aucun `h1` | `bulletins/[enrollmentId]/[stepId]`, `bulletins/lot/...` | hierarchie | ouvert — un `h1` en `sr-only` dans l'enveloppe de route reglerait le point sans toucher au gabarit, mais tout ajout de noeud dans une route capturee par `html2canvas` releve de `spec-guardian` |
 | Titres interpoles (`{studentName}`, `{fullName}`) en `.heading-2` sans `break-words` ni `truncate` | `grades/[enrollmentId]/page.tsx`, `transcript/page.tsx` | contrainte | ouvert — un nom compose long debordera |
+
+---
+
+## Amendement — l'état actif de la tranche (2026-09-16)
+
+**`tranche-actif` ne peut pas signaler l'état actif à lui seul.** Mesuré :
+`hsl(205 16% 27%)` sur `hsl(205 17% 21%)` donne **1,27:1**. WCAG 1.4.11 exige
+**3:1** d'un indicateur d'état non textuel. Le texte, lui, passe de 8,93:1 à
+9,56:1 entre inactif et actif — les deux états sont lisibles, mais **l'écart
+entre eux est nul à l'œil**. Le seul signal réellement perçu était le passage
+de la graisse 400 à 600.
+
+Le même jeton servait en outre de `sidebar-border`, c'est-à-dire à **séparer**
+les groupes. Un jeton qui doit simultanément distinguer et séparer, à 1,27:1
+dans les deux rôles, ne fait ni l'un ni l'autre.
+
+**Ce qui est décidé.** L'élément actif de la barre latérale porte désormais un
+**filet de gauche de 2 px en `tranche-texte`** (`hsl(210 25% 87%)`), mesuré à
+**8,93:1** sur la tranche. Le fond `tranche-actif` est conservé comme appui
+visuel, il ne porte plus l'information. Un `aria-current="page"` accompagne le
+filet : l'état n'était annoncé à aucun lecteur d'écran.
+
+**Ce que cela contredit, assumé.** Ce document ne connaissait qu'un poids de
+bordure — 1 px — et prescrivait `tranche-actif` comme fond de l'élément actif
+*et* de toutes ses bordures internes. Les deux règles sont amendées ici : le
+filet d'état actif fait 2 px, et l'état actif ne repose plus sur le fond seul.
+Même logique que la correction de l'or des initiales le 13/09 — **une règle qui
+autorise un état invisible est fautive, et se corrige plutôt qu'elle ne se
+contourne**.
+
+**Deux corrections de la même famille, même passe :**
+
+- **`--sidebar-ring`** passait à `hsl(205 20% 43%)`, soit **2,38:1** sur la
+  tranche : l'anneau de focus clavier y était quasi invisible. Porté à
+  `hsl(210 25% 87%)` — **8,93:1**, dans la rampe existante.
+- **Les modificateurs d'opacité** appliqués à `tranche-texte` tombaient sous le
+  seuil : `/40` donnait **2,77:1** sur les chevrons — qui portent l'état
+  ouvert/fermé d'un groupe et ne sont pas décoratifs — et `/50` donnait
+  **3,48:1** sur les libellés. Plancher fixé à **`/70`** pour le texte (5,27:1)
+  et **`/60`** pour les chevrons (4,31:1). Aucun jeton nouveau.
+
+**Leçon d'outillage, à retenir.** Le détecteur rend **zéro constat** sur cette
+surface, et le scan complémentaire des couleurs littérales — hex, `style` en
+ligne, valeurs arbitraires Tailwind — rend **zéro** lui aussi : la barre
+consomme exclusivement des variables CSS sémantiques. C'est la surface la mieux
+tenue du dépôt selon l'outillage, et c'était la plus fautive en contraste du
+produit. **Les jetons étaient correctement employés ; ce sont leurs valeurs qui
+ne passaient pas.** Un scan propre mesure la discipline, jamais la justesse.

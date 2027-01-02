@@ -38,7 +38,13 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Switch } from "@/components/ui/switch"
+import { LeftBadge } from "@/components/school/left-badge"
+import {
+  DEFAULT_PRESENCE_FILTER,
+  PRESENCE_FILTERS,
+  matchesPresence,
+  type PresenceFilter,
+} from "@/lib/departures/presence"
 import Link from "next/link"
 import {
   PlusIcon,
@@ -50,9 +56,6 @@ import {
   ArrowDownIcon,
   MoreHorizontalIcon,
   PencilIcon,
-  ArrowRightLeftIcon,
-  UserRoundXIcon,
-  UserRoundCheckIcon,
   FileTextIcon,
   CameraIcon,
   SettingsIcon,
@@ -64,13 +67,26 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { ArchivedYearBanner } from "@/components/school/archived-year-banner"
 import { StudentEnrollForm } from "@/components/school/students/student-enroll-form"
 import { EditStudentModal } from "@/components/school/edit-student-modal"
-import { TransferEnrollmentModal } from "@/components/school/transfer-enrollment-modal"
+import { enregistrerProfil, lireProfilEleve } from "@/lib/api/students"
+import type { CorpsModificationProfil, ProfilEdition } from "@/lib/students/profil"
 import { PromotionPhotoModal } from "@/components/school/promotion-photo-modal"
+import { lireRenouvellements, type Renouvellements } from "@/lib/photos/lecture"
+import {
+  correspondAuFiltre,
+  optionsFiltrePhoto,
+  texteBadgeRenouvellement,
+  type FiltrePhoto,
+} from "@/lib/photos/renouvellement"
 import { normalizeUploadUrl } from "@/lib/upload-url"
 import { StatCard } from "@/components/school/stat-card"
-import { fetchActiveAcademicYear, fetchClassSessions, type AcademicYear, type ClassSession } from "@/lib/api/dashboard"
+import { type AcademicYear } from "@/lib/api/dashboard"
+import { useAcademicYearContext } from "@/lib/contexts/academic-year-context"
 import { cn } from "@/lib/utils"
+import { estArchivee } from "@/lib/academic-years/status"
+import { libelleClasseSalle } from "@/lib/classes/labels"
 import { isNisuValid, NISU_RULE_LABEL } from "@/lib/nisu"
+import { deleteFailures, type DeleteFailure } from "@/lib/students/delete-report"
+import { toMessage } from "@/lib/errors"
 
 // ── Types locaux ──────────────────────────────────────────────────────────────
 
@@ -84,17 +100,34 @@ interface StudentRow {
   firstname:     string
   lastname:      string
   profilePhoto?: string
+  /** Photo de l'année active (année courante). */
   promotionPhotoUrl?: string | null
+  /**
+   * L'élève a une inscription dans l'année active, quel que soit son statut :
+   * condition de « Ajouter la photo » (le serveur refuse sinon,
+   * PHOTO_ANNEE_SANS_INSCRIPTION).
+   */
+  inscritAnneeActive?: boolean
   // Latest enrollment (any year) — may be absent if the student was never enrolled
   enrollmentId?:   string
   classSessionId?: string
-  className?:      string         // combined (e.g. "2ème AF A") — used for filtering/sorting
-  classTypeName?:  string         // e.g. "2ème AF"
-  salleLabel?:     string         // e.g. "A" or track code "LLA"
+  // Forme fusionnee (« 2ème AF A ») : CLE DE TRI uniquement, jamais affichee.
+  // Les deux champs lus a l'ecran sont `classTypeName` et `salleLabel`.
+  className?:      string
+  classTypeName?:  string         // la CLASSE, ex. « 2ème AF »
+  salleLabel?:     string         // la SALLE, ex. « A » — jamais une filiere
   yearString?:     string
   yearId?:         string
   status?:         EnrollmentStatus
+  /** Départ de la dernière inscription (D-22). */
+  leftAt?:         string | null
   enrollmentDate?: string
+  /**
+   * Plusieurs inscriptions non transferees sur la meme annee scolaire. Le
+   * departage ci-dessous n'est alors pas fiable : on affiche le conflit au lieu
+   * de choisir en silence.
+   */
+  conflitInscriptions?: string
   registrationDate?: string       // student creation date (Student.registrationDate)
   address?:      string
   motherName?:   string
@@ -131,13 +164,6 @@ function normalizePromotionPhotos(value: unknown): PromotionPhotoListItem[] {
   })
 }
 
-function deriveYearStatus(year: AcademicYear): 'active' | 'preparation' | 'archived' {
-  if (year.isCurrent) return 'active'
-  if (new Date(year.endDate) < new Date()) return 'archived'
-  return 'preparation'
-}
-
-
 function StatusBadge({ status }: { status?: EnrollmentStatus }) {
   if (!status) return <Badge variant="outline" className="border-border bg-muted text-muted-foreground">Non inscrit</Badge>
   switch (status) {
@@ -164,6 +190,23 @@ function StatusBadge({ status }: { status?: EnrollmentStatus }) {
   }
 }
 
+// Hors du rendu de la page (react-hooks/static-components) : la colonne triée
+// et le sens viennent en props.
+function SortIcon<C extends string>({ col, sortCol, sortDir }: {
+  col: C; sortCol: C | null; sortDir: 'asc' | 'desc' | null
+}) {
+  if (sortCol !== col) {
+    return null
+  }
+  return sortDir === 'asc'
+    ? <ArrowUpIcon className="h-3 w-3 inline ml-1" />
+    : <ArrowDownIcon className="h-3 w-3 inline ml-1" />
+}
+
+// Lecture du profil complet à l'ouverture du modal (MPE-12) : la liste ne
+// charge ni le courriel, ni la date de naissance, ni le sexe de chaque élève
+// (ProfilEdition, lib/students/profil.ts).
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function StudentsManagementPage() {
@@ -172,11 +215,11 @@ export default function StudentsManagementPage() {
   // ── État ────────────────────────────────────────────────────────────────────
   const [year, setYear]               = useState<AcademicYear | null>(null)
   const [noCurrentYear, setNoCurrentYear] = useState(false)
-  const [sessions, setSessions]       = useState<ClassSession[]>([])
   const [students, setStudents]       = useState<StudentRow[]>([])
   const [loading, setLoading]         = useState(true)
   const [enrollOpen, setEnrollOpen]   = useState(false)
-  const [showInactive, setShowInactive] = useState(false)
+  // D-22 : filtre Actifs / Partis / Tous sur la dernière inscription, défaut Tous.
+  const [presence, setPresence] = useState<PresenceFilter>(DEFAULT_PRESENCE_FILTER)
 
   // Filtres
   const [searchQuery, setSearchQuery]   = useState("")
@@ -187,20 +230,20 @@ export default function StudentsManagementPage() {
   const PAGE_SIZE_OPTIONS = [15, 25, 50, 100]
 
   // Désactivation
-  const [deactivatingId, setDeactivatingId] = useState<string | null>(null)
-  const [deactivationReason, setDeactivationReason] = useState("")
-  const [deactivating, setDeactivating] = useState(false)
 
-  // Photo de promotion
+  // Photo de l'année active
   const [photoTarget, setPhotoTarget] = useState<StudentRow | null>(null)
+  // Renouvellement des photos (R7) : undefined = lecture en cours ; null = en
+  // échec ou illisible (le signal est alors indisponible, jamais un faux zéro).
+  const [renouvellements, setRenouvellements] = useState<Renouvellements | null | undefined>(undefined)
+  const [filtrePhoto, setFiltrePhoto] = useState<FiltrePhoto>("TOUTES")
 
   // Modification profil
   const [editingStudent, setEditingStudent]     = useState<StudentRow | null>(null)
   const [editSubmitting, setEditSubmitting]     = useState(false)
+  const [profilEdition, setProfilEdition]       = useState<ProfilEdition | null>(null)
 
   // Transfert
-  const [transferringStudent, setTransferringStudent] = useState<StudentRow | null>(null)
-  const [transferSubmitting, setTransferSubmitting]   = useState(false)
 
   // Suppression (sélection multiple + confirmation par mot de passe)
   const [selectedIds, setSelectedIds]   = useState<Set<string>>(new Set())
@@ -208,32 +251,47 @@ export default function StudentsManagementPage() {
   const [deletePassword, setDeletePassword] = useState("")
   const [deleting, setDeleting]         = useState(false)
   const [deleteError, setDeleteError]   = useState<string | null>(null)
+  // Échecs de la dernière suppression, élève par élève : restent affichés
+  // au-dessus de la liste (un toast disparaît avant d'être lu).
+  const [deleteReport, setDeleteReport] = useState<DeleteFailure[]>([])
 
   // Tri
   type SortCol = 'nisu' | 'name' | 'class' | 'date'
   const [sortCol, setSortCol]   = useState<SortCol | null>(null)
   const [sortDir, setSortDir]   = useState<'asc' | 'desc' | null>(null)
+  const { activeYear: contextYear, loading: yearLoading } = useAcademicYearContext()
 
   // ── Chargement ───────────────────────────────────────────────────────────────
+  // Signal de renouvellement : lu à part, jamais bloquant. Son échec laisse
+  // l'écran entier utilisable.
+  const chargerRenouvellements = useCallback(async () => {
+    try {
+      const index = lireRenouvellements(await apiFetch<unknown>("/api/promotion-photos/renouvellements", { cache: "no-store" }))
+      setRenouvellements(index)
+      if (!index) setFiltrePhoto("TOUTES")
+    } catch (error) {
+      console.error("[all-students] photo renewals load failed:", error)
+      setRenouvellements(null)
+      setFiltrePhoto("TOUTES")
+    }
+  }, [])
+
   const loadStudents = useCallback(async () => {
     setLoading(true)
     setNoCurrentYear(false)
     try {
-      // 1. Année courante (utilisée pour l'inscription, le transfert, la photo de promotion)
-      const yearData = await fetchActiveAcademicYear()
+      // 1. Année courante — lue dans le contexte, plus par un fetch propre à
+      // cet écran. `loadStudents` est rappelée après chaque mutation d'élève
+      // (lignes 470, 523, 646) : elle relisait donc l'année à chaque fois, sans
+      // que l'année ait pu changer. Le contexte la donne sans requête.
+      const yearData = contextYear
       setYear(yearData)
       setNoCurrentYear(!yearData)
 
-      // 2. Sessions de classe de l'année courante (pour les modaux Transférer / Inscrire)
-      let sessionsData: ClassSession[] = []
-      if (yearData) {
-        sessionsData = await fetchClassSessions(yearData.id)
-        setSessions(sessionsData)
-      } else {
-        setSessions([])
-      }
+      // La liste des salles n'est plus chargée ici : elle n'alimentait que le
+      // modale de transfert, qui n'existe plus.
 
-      // 3. Liste de tous les élèves du système (un seul appel)
+      // 2. Liste de tous les élèves du système (un seul appel)
       const studentsData = await apiFetch<Array<{
         id: string
         studentCode?: string
@@ -259,12 +317,16 @@ export default function StudentsManagementPage() {
         classSessionId: string
         enrollmentDate?: string
         status: EnrollmentStatus
+        leftAt?: string | null
         classSession?: {
           id: string
+          // Pas de `track` ici : une SALLE n'a pas de filiere. Le modele ne la
+          // porte ni sur `Class` ni sur `ClassSession` — elle vit sur
+          // l'inscription de l'eleve (`Enrollment.trackId`). Le champ etait
+          // declare et lu plus bas ; le backend ne l'a jamais envoye.
           class?: {
             letter?: string
             classType?: { name?: string }
-            track?: { code?: string }
           }
           academicYear?: { id?: string; yearString?: string; name?: string; isCurrent?: boolean }
         }
@@ -287,9 +349,46 @@ export default function StudentsManagementPage() {
         }
       }
 
-      // 6. Pour chaque élève, on retient l'inscription la plus récente
+      // 6. Pour chaque élève, on retient l'inscription la plus récente.
+      //
+      //    Les inscriptions TRANSFERRED sont d'abord ecartees : elles sont
+      //    rendues caduques par un ancien transfert et n'ont pas a departager
+      //    la ligne affichee. Le filtre est negatif, pas `=== 'ACTIVE'` : une
+      //    inscription DROPPED ou GRADUATED reste la bonne ligne pour un eleve
+      //    parti ou diplome.
+      const enrollmentsRetenues = allEnrollments.filter(
+        (e) => e.status !== "TRANSFERRED"
+      )
+
+      //    Le departage s'appuie sur `enrollmentDate`, une date SANS heure
+      //    comparee comme du texte : deux inscriptions creees le meme jour se
+      //    departagent par l'ordre d'arrivee du tableau, donc pas du tout. On
+      //    releve donc les eleves qui gardent plusieurs inscriptions sur une
+      //    meme annee, pour l'afficher plutot que de trancher au hasard.
+      const anneesParEleve = new Map<string, Map<string, number>>()
+      for (const enr of enrollmentsRetenues) {
+        const annee = enr.classSession?.academicYear?.yearString
+        if (!annee) continue
+        if (!anneesParEleve.has(enr.studentId)) anneesParEleve.set(enr.studentId, new Map())
+        const m = anneesParEleve.get(enr.studentId)!
+        m.set(annee, (m.get(annee) ?? 0) + 1)
+      }
+      const conflitsParEleve = new Map<string, string>()
+      for (const [studentId, parAnnee] of anneesParEleve) {
+        const enDouble = [...parAnnee.entries()].filter(([, n]) => n > 1).map(([a]) => a).sort()
+        if (enDouble.length > 0) conflitsParEleve.set(studentId, enDouble.join(", "))
+      }
+
+      // Inscription dans l'année active, tous statuts (TRANSFERRED compris) :
+      // le serveur accepte l'ajout pour toute année où l'élève a une inscription.
+      const inscritsAnneeActive = new Set(
+        yearData
+          ? allEnrollments.filter((e) => e.classSession?.academicYear?.id === yearData.id).map((e) => e.studentId)
+          : []
+      )
+
       const latestByStudent = new Map<string, typeof allEnrollments[number]>()
-      for (const enr of allEnrollments) {
+      for (const enr of enrollmentsRetenues) {
         const prev = latestByStudent.get(enr.studentId)
         const enrDate = enr.enrollmentDate ?? ""
         const prevDate = prev?.enrollmentDate ?? ""
@@ -300,11 +399,14 @@ export default function StudentsManagementPage() {
 
       const rows: StudentRow[] = studentsData.map((s) => {
         const latest = latestByStudent.get(s.id)
-        const cls = latest?.classSession?.class
-        const classTypeName = cls?.classType?.name
-        // For tracked classes (NS3/NS4) the track code is treated as the "salle"
-        // (per the school convention from the config tabs). Otherwise the letter is used.
-        const salleLabel = cls?.track?.code ?? cls?.letter
+        // Deux champs distincts, composes en un seul point (lib/classes/labels).
+        // Le repli `track?.code ?? letter` qui vivait ici etait une branche
+        // morte : `Class` ne porte pas de filiere, l'expression valait toujours
+        // `letter`. Voir « La Regle des Deux Champs » dans DESIGN.md.
+        const { classe, salle } = libelleClasseSalle(latest?.classSession?.class)
+        const classTypeName = classe || undefined
+        const salleLabel = salle || undefined
+        // Fusion conservee pour la seule CLE DE TRI de la colonne Classe.
         const className = classTypeName
           ? `${classTypeName}${salleLabel ? ` ${salleLabel}` : ""}`
           : undefined
@@ -317,6 +419,7 @@ export default function StudentsManagementPage() {
           lastname: s.user?.lastname || "",
           profilePhoto: s.user?.profilePhoto,
           promotionPhotoUrl: photoByStudent.get(s.id) ?? null,
+          inscritAnneeActive: inscritsAnneeActive.has(s.id),
           enrollmentId: latest?.id,
           classSessionId: latest?.classSessionId,
           className,
@@ -325,7 +428,9 @@ export default function StudentsManagementPage() {
           yearString: latest?.classSession?.academicYear?.yearString,
           yearId: latest?.classSession?.academicYear?.id,
           status: latest?.status,
+          leftAt: latest?.leftAt ?? null,
           enrollmentDate: latest?.enrollmentDate,
+          conflitInscriptions: conflitsParEleve.get(s.id),
           registrationDate: s.registrationDate,
           address: s.address || "",
           motherName: s.motherName || "",
@@ -343,9 +448,14 @@ export default function StudentsManagementPage() {
     } finally {
       setLoading(false)
     }
-  }, [toast])
+  }, [toast, contextYear])
 
-  useEffect(() => { loadStudents() }, [loadStudents])
+  // `yearLoading` garde l'appel : sans elle, le premier rendu partirait avec
+  // `contextYear` à null et afficherait « aucune année active » à tort.
+  // L'appel part d'une micro-tâche, pas du corps de l'effet
+  // (react-hooks/set-state-in-effect) ; `loadStudents` est inchangée.
+  useEffect(() => { if (!yearLoading) void Promise.resolve().then(loadStudents) }, [loadStudents, yearLoading])
+  useEffect(() => { if (!yearLoading) void Promise.resolve().then(chargerRenouvellements) }, [chargerRenouvellements, yearLoading])
 
   // ── KPIs ─────────────────────────────────────────────────────────────────────
   const totalStudents       = students.length
@@ -358,11 +468,9 @@ export default function StudentsManagementPage() {
 
   // ── Données filtrées ─────────────────────────────────────────────────────────
   const displayed = useMemo(() => {
-    // Default: show every student. The "Désactivés" switch hides DROPPED enrollments.
-    let result = students
-    if (!showInactive) {
-      result = result.filter(s => s.status !== 'DROPPED')
-    }
+    // D-22 : par défaut, tout le monde, élèves partis compris.
+    let result = students.filter(s => matchesPresence(s.status, presence))
+    result = result.filter(s => correspondAuFiltre(s.studentId, filtrePhoto, renouvellements))
 
     if (searchQuery) {
       const q = searchQuery.toLowerCase()
@@ -395,7 +503,7 @@ export default function StudentsManagementPage() {
       })
     }
     return result
-  }, [students, showInactive, searchQuery, selectedClass, selectedSalle, sortCol, sortDir])
+  }, [students, presence, filtrePhoto, renouvellements, searchQuery, selectedClass, selectedSalle, sortCol, sortDir])
 
   const totalPages        = Math.ceil(displayed.length / itemsPerPage)
   const paginated         = displayed.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
@@ -422,78 +530,43 @@ export default function StudentsManagementPage() {
     }
   }
 
-  const SortIcon = ({ col }: { col: SortCol }) => {
-    if (sortCol !== col) {
-      return null
-    }
-    return sortDir === 'asc'
-      ? <ArrowUpIcon className="h-3 w-3 inline ml-1" />
-      : <ArrowDownIcon className="h-3 w-3 inline ml-1" />
-  }
-
   // ── Désactivation ─────────────────────────────────────────────────────────────
-  const handleDeactivate = async () => {
-    if (!deactivatingId) return
-    setDeactivating(true)
-    try {
-      const res = await fetch(`/api/enrollments/status-update/${deactivatingId}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'DROPPED', notes: deactivationReason || undefined })
-      })
-      if (!res.ok) throw new Error()
-      toast({ title: "Élève désactivé" })
-      setDeactivatingId(null)
-      loadStudents()
-    } catch {
-      toast({ title: "Erreur", description: "Impossible de désactiver l'élève", variant: "destructive" })
-    } finally {
-      setDeactivating(false)
-    }
-  }
-
-  const handleReactivate = async (enrollmentId: string) => {
-    try {
-      const res = await fetch(`/api/enrollments/status-update/${enrollmentId}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'ACTIVE' })
-      })
-      if (!res.ok) throw new Error()
-      toast({ title: "Élève réactivé" })
-      loadStudents()
-    } catch {
-      toast({ title: "Erreur", variant: "destructive" })
-    }
-  }
 
   // ── Modification profil ────────────────────────────────────────────────────
-  const handleEditStudent = async (data: {
-    address: string; motherName: string; fatherName: string
-    phone1: string; phone2: string; parentsEmail: string
-  }) => {
+  // Le modal s'ouvre tout de suite en « Chargement… » ; la réponse d'un élève
+  // n'écrit que si c'est toujours lui qui est ouvert.
+  const openEditStudent = async (student: StudentRow) => {
+    const studentId = student.studentId
+    setEditingStudent(student)
+    setProfilEdition({ studentId, statut: 'chargement' })
+    try {
+      const profil = await lireProfilEleve(studentId)
+      setProfilEdition(prev => prev?.studentId === studentId ? { studentId, statut: 'pret', profil } : prev)
+    } catch (err) {
+      const message = toMessage(err, "lors de la lecture du profil")
+      setProfilEdition(prev => prev?.studentId === studentId ? { studentId, statut: 'erreur', message } : prev)
+    }
+  }
+
+  const closeEditStudent = () => {
+    setEditingStudent(null)
+    setProfilEdition(null)
+  }
+
+  const handleEditStudent = async (corps: CorpsModificationProfil) => {
     if (!editingStudent) return
     setEditSubmitting(true)
     try {
-      const res = await fetch(`/api/students/update/${editingStudent.studentId}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      })
-      if (!res.ok) {
-        const err = await res.json().catch(() => null)
-        throw new Error(err?.message || "")
-      }
+      await enregistrerProfil(editingStudent.studentId, corps)
       toast({ title: "Profil mis à jour" })
-      setEditingStudent(null)
+      closeEditStudent()
       loadStudents()
-    } catch (e) {
-      const msg = e instanceof Error && e.message ? e.message : "Impossible de modifier le profil"
-      // Surface the backend's reason (e.g. "NISU already exists") to the user.
-      toast({ title: "Erreur", description: msg === "NISU already exists" ? "Ce NISU est déjà utilisé par un autre élève." : msg, variant: "destructive" })
+    } catch (err) {
+      toast({
+        title: "Erreur",
+        description: toMessage(err, "lors de la modification du profil"),
+        variant: "destructive",
+      })
     } finally {
       setEditSubmitting(false)
     }
@@ -518,6 +591,7 @@ export default function StudentsManagementPage() {
     if (selectedIds.size === 0 || !deletePassword) return
     setDeleting(true)
     setDeleteError(null)
+    setDeleteReport([])
     try {
       const res = await fetch('/api/students/delete', {
         method: 'POST',
@@ -534,9 +608,14 @@ export default function StudentsManagementPage() {
       }
       const deleted = data?.summary?.deleted ?? 0
       const failed = data?.summary?.failed ?? 0
+      const byId = new Map(students.map(s => [s.studentId, `${s.lastname} ${s.firstname}`.trim()]))
+      const failures = deleteFailures(data, id => byId.get(id) || null)
+      setDeleteReport(failures)
       toast({
         title: `${deleted} élève(s) supprimé(s)`,
-        description: failed > 0 ? `${failed} suppression(s) en échec.` : undefined,
+        description: failed > 0
+          ? `${failed} suppression(s) en échec.${failures.length > 0 ? " Le détail reste affiché au-dessus de la liste." : ""}`
+          : undefined,
         variant: failed > 0 ? "destructive" : undefined,
       })
       setDeleteOpen(false)
@@ -547,44 +626,6 @@ export default function StudentsManagementPage() {
       setDeleteError("Impossible de contacter le serveur.")
     } finally {
       setDeleting(false)
-    }
-  }
-
-  // ── Transfert ──────────────────────────────────────────────────────────────
-  const handleTransfer = async (data: { newClassSessionId: string; notes?: string; migrateGrades?: boolean }) => {
-    if (!transferringStudent) return
-    setTransferSubmitting(true)
-    try {
-      const res = await fetch('/api/enrollments/transfer', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          enrollmentId: transferringStudent.enrollmentId,
-          newClassSessionId: data.newClassSessionId,
-          notes: data.notes,
-          migrateGrades: data.migrateGrades ?? false,
-        }),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.message)
-      const m = payload.migration
-      toast({
-        title: "Élève transféré avec succès",
-        description: m
-          ? `${m.grades} note${m.grades > 1 ? 's' : ''}, ${m.behaviors} comportement${m.behaviors > 1 ? 's' : ''} et ${m.exclusions} dispense${m.exclusions > 1 ? 's' : ''} migrés vers la nouvelle classe`
-          : undefined,
-      })
-      setTransferringStudent(null)
-      loadStudents()
-    } catch (err) {
-      toast({
-        title: "Erreur",
-        description: err instanceof Error && err.message ? err.message : "Impossible de transférer l'élève",
-        variant: "destructive",
-      })
-    } finally {
-      setTransferSubmitting(false)
     }
   }
 
@@ -606,7 +647,7 @@ export default function StudentsManagementPage() {
     )
   }
 
-  const isArchived = year ? deriveYearStatus(year) === 'archived' : false
+  const isArchived = year ? estArchivee(year) : false
 
   // Pagination window (up to 5 numbered pages with ellipsis)
   const paginationWindow = (() => {
@@ -644,6 +685,35 @@ export default function StudentsManagementPage() {
       )}
 
       {isArchived && year && <ArchivedYearBanner yearName={year.name} />}
+
+      {/* Suppressions refusées : élève, motif du serveur, et pour un élève qui a
+          un historique scolaire, l'invitation à déclarer un départ. */}
+      {deleteReport.length > 0 && (
+        <div role="alert" className="rounded-lg border border-destructive bg-destructive/5 p-3">
+          <div className="flex items-start justify-between gap-3">
+            <p className="text-sm font-semibold text-destructive">
+              {deleteReport.length} suppression{deleteReport.length > 1 ? "s" : ""} refusée{deleteReport.length > 1 ? "s" : ""}
+            </p>
+            <Button variant="ghost" size="sm" onClick={() => setDeleteReport([])}>
+              Masquer
+            </Button>
+          </div>
+          <ul className="cpmsl-scroll mt-2 max-h-48 space-y-1.5 overflow-y-auto">
+            {deleteReport.map((f, i) => (
+              <li key={f.studentId || i} className="text-xs">
+                <span className="font-medium text-destructive">{f.name}</span>
+                <span className="text-destructive"> — {f.reason}</span>
+                {f.hint && <span className="block text-muted-foreground">{f.hint}</span>}
+                {f.link && (
+                  <Link href={f.link.href} className="block font-medium underline underline-offset-2">
+                    {f.link.label}
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* ── KPI Cards ── */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -761,16 +831,31 @@ export default function StudentsManagementPage() {
             </SelectContent>
           </Select>
 
-          <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 sm:py-1.5">
-            <Switch
-              id="show-inactive"
-              checked={showInactive}
-              onCheckedChange={setShowInactive}
-            />
-            <Label htmlFor="show-inactive" className="cursor-pointer text-sm text-muted-foreground">
-              Inclure désactivés ({droppedCurrentYear.length})
-            </Label>
-          </div>
+          <Select value={filtrePhoto} onValueChange={v => { setFiltrePhoto(v as FiltrePhoto); setCurrentPage(1) }}>
+            <SelectTrigger className="w-full sm:w-[200px]" aria-label="Filtrer par photo">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {optionsFiltrePhoto(students.length, renouvellements).map(o => (
+                <SelectItem key={o.valeur} value={o.valeur} disabled={o.indisponible}>
+                  {o.libelle}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select value={presence} onValueChange={v => { setPresence(v as PresenceFilter); setCurrentPage(1) }}>
+            <SelectTrigger className="w-full sm:w-[160px]" aria-label="Filtrer par présence">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PRESENCE_FILTERS.map(f => (
+                <SelectItem key={f.value} value={f.value}>
+                  {f.value === 'LEFT' ? `${f.label} (${droppedCurrentYear.length} cette année)` : f.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
         <Separator />
@@ -834,19 +919,19 @@ export default function StudentsManagementPage() {
                     className="cursor-pointer select-none font-semibold"
                     onClick={() => handleSort('nisu')}
                   >
-                    NISU <SortIcon col="nisu" />
+                    NISU <SortIcon col="nisu" sortCol={sortCol} sortDir={sortDir} />
                   </TableHead>
                   <TableHead
                     className="cursor-pointer select-none font-semibold"
                     onClick={() => handleSort('name')}
                   >
-                    Nom complet <SortIcon col="name" />
+                    Nom complet <SortIcon col="name" sortCol={sortCol} sortDir={sortDir} />
                   </TableHead>
                   <TableHead
                     className="cursor-pointer select-none font-semibold"
                     onClick={() => handleSort('class')}
                   >
-                    Classe <SortIcon col="class" />
+                    Classe <SortIcon col="class" sortCol={sortCol} sortDir={sortDir} />
                   </TableHead>
                   <TableHead className="font-semibold">Salle</TableHead>
                   <TableHead className="font-semibold">Statut</TableHead>
@@ -854,7 +939,7 @@ export default function StudentsManagementPage() {
                     className="cursor-pointer select-none font-semibold"
                     onClick={() => handleSort('date')}
                   >
-                    Inscrit le <SortIcon col="date" />
+                    Inscrit le <SortIcon col="date" sortCol={sortCol} sortDir={sortDir} />
                   </TableHead>
                   <TableHead className="pr-6 text-right font-semibold">Actions</TableHead>
                 </TableRow>
@@ -863,9 +948,8 @@ export default function StudentsManagementPage() {
                 {paginated.map(student => {
                   const nisuInvalid = !!student.nisu && !isNisuValid(student.nisu)
                   const isActive = student.status === 'ACTIVE'
-                  const isDropped = student.status === 'DROPPED'
-                  const isCurrentYear = !!year && student.yearId === year.id
                   const avatarSrc = normalizeUploadUrl(student.promotionPhotoUrl ?? student.profilePhoto)
+                  const badgePhoto = texteBadgeRenouvellement(renouvellements?.parEleve.get(student.studentId))
 
                   return (
                     <TableRow
@@ -921,6 +1005,16 @@ export default function StudentsManagementPage() {
                         <div className="flex flex-col">
                           <span className="font-medium text-foreground">{student.lastname}</span>
                           <span className="text-xs text-muted-foreground">{student.firstname}</span>
+                          {badgePhoto && (
+                            <Badge
+                              variant="outline"
+                              className="mt-0.5 w-fit border-warning-border bg-warning-soft text-2xs font-medium text-warning-ink"
+                              title={badgePhoto.accessible}
+                            >
+                              <span aria-hidden="true">{badgePhoto.visible}</span>
+                              <span className="sr-only">{badgePhoto.accessible}</span>
+                            </Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell>
@@ -931,6 +1025,17 @@ export default function StudentsManagementPage() {
                           {student.yearString && (
                             <span className="text-2xs text-muted-foreground tabular-nums">
                               {student.yearString}
+                            </span>
+                          )}
+                          {/* Le departage par `enrollmentDate` n'est pas fiable
+                              a l'interieur d'une meme journee : on dit le
+                              conflit au lieu de choisir en silence. */}
+                          {student.conflitInscriptions && (
+                            <span
+                              className="text-2xs font-medium text-error-ink"
+                              title={`Plusieurs inscriptions non transferees sur ${student.conflitInscriptions}. La classe affichee peut ne pas etre la bonne.`}
+                            >
+                              ⚠ Inscriptions multiples : {student.conflitInscriptions}
                             </span>
                           )}
                         </div>
@@ -945,7 +1050,10 @@ export default function StudentsManagementPage() {
                         )}
                       </TableCell>
                       <TableCell>
-                        <StatusBadge status={student.status} />
+                        <div className="flex flex-col items-start gap-0.5">
+                          <StatusBadge status={student.status} />
+                          {student.status === 'DROPPED' && <LeftBadge leftAt={student.leftAt} />}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <span className="text-sm tabular-nums text-muted-foreground">
@@ -972,41 +1080,20 @@ export default function StudentsManagementPage() {
                               </Link>
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
-                            {year && (
+                            {/* R5 : « Corriger » dès qu'une photo de l'année existe ;
+                                « Ajouter » seulement avec une inscription dans l'année. */}
+                            {year && (student.promotionPhotoUrl || student.inscritAnneeActive) && (
                               <DropdownMenuItem onClick={() => setPhotoTarget(student)}>
                                 <CameraIcon className="mr-2 h-4 w-4" />
-                                {student.promotionPhotoUrl ? "Modifier la photo" : "Ajouter une photo"}
+                                {student.promotionPhotoUrl
+                                  ? `Corriger la photo ${year.yearString}`
+                                  : `Ajouter la photo ${year.yearString}`}
                               </DropdownMenuItem>
                             )}
-                            <DropdownMenuItem onClick={() => setEditingStudent(student)}>
+                            <DropdownMenuItem onClick={() => { void openEditStudent(student) }}>
                               <PencilIcon className="mr-2 h-4 w-4" />
                               Modifier le profil
                             </DropdownMenuItem>
-                            {isActive && isCurrentYear && !isArchived && (
-                              <>
-                                <DropdownMenuItem onClick={() => setTransferringStudent(student)}>
-                                  <ArrowRightLeftIcon className="mr-2 h-4 w-4" />
-                                  Transférer de classe
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  onClick={() => { if (student.enrollmentId) { setDeactivatingId(student.enrollmentId); setDeactivationReason('') } }}
-                                  className="text-destructive focus:text-destructive"
-                                >
-                                  <UserRoundXIcon className="mr-2 h-4 w-4" />
-                                  Désactiver
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                            {isDropped && isCurrentYear && !isArchived && (
-                              <DropdownMenuItem
-                                onClick={() => student.enrollmentId && handleReactivate(student.enrollmentId)}
-                                className="text-success-ink focus:text-success-ink"
-                              >
-                                <UserRoundCheckIcon className="mr-2 h-4 w-4" />
-                                Réactiver
-                              </DropdownMenuItem>
-                            )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
                               onClick={() => { setSelectedIds(new Set([student.studentId])); openDeleteDialog() }}
@@ -1111,38 +1198,6 @@ export default function StudentsManagementPage() {
         )}
       </Card>
 
-      {/* ── Modal désactivation ── */}
-      <Dialog open={!!deactivatingId} onOpenChange={open => !open && setDeactivatingId(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Désactiver cet élève</DialogTitle>
-            <DialogDescription>
-              L'élève ne sera plus visible dans les listes actives. Cette action est réversible —
-              vous pouvez réactiver l'élève à tout moment.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 py-2">
-            <Label htmlFor="deactivation-reason" className="text-sm font-medium">
-              Raison (optionnelle)
-            </Label>
-            <Input
-              id="deactivation-reason"
-              placeholder="Ex: Déménagement, transfert..."
-              value={deactivationReason}
-              onChange={e => setDeactivationReason(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeactivatingId(null)}>
-              Annuler
-            </Button>
-            <Button variant="destructive" onClick={handleDeactivate} disabled={deactivating}>
-              {deactivating ? 'En cours...' : 'Confirmer la désactivation'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       {/* Modal suppression définitive (confirmation par mot de passe admin) */}
       <Dialog open={deleteOpen} onOpenChange={(o) => { if (!o) { setDeleteOpen(false); setDeletePassword(""); setDeleteError(null) } }}>
         <DialogContent className="sm:max-w-[480px]">
@@ -1200,43 +1255,15 @@ export default function StudentsManagementPage() {
       {/* Modal modification profil */}
       {editingStudent && (
         <EditStudentModal
+          key={editingStudent.studentId}
           open={!!editingStudent}
-          onOpenChange={open => !open && setEditingStudent(null)}
+          onOpenChange={open => !open && closeEditStudent()}
           studentName={`${editingStudent.firstname} ${editingStudent.lastname}`}
           studentCode={editingStudent.studentCode}
-          initialData={{
-            address:      editingStudent.address,
-            motherName:   editingStudent.motherName,
-            fatherName:   editingStudent.fatherName,
-            phone1:       editingStudent.phone1,
-            phone2:       editingStudent.phone2,
-            parentsEmail: editingStudent.parentsEmail,
-          }}
+          initialData={profilEdition?.statut === 'pret' ? profilEdition.profil : null}
+          loadError={profilEdition?.statut === 'erreur' ? profilEdition.message : null}
           submitting={editSubmitting}
           onSubmit={handleEditStudent}
-        />
-      )}
-
-      {/* Modal transfert */}
-      {transferringStudent && (
-        <TransferEnrollmentModal
-          open={!!transferringStudent}
-          onOpenChange={open => !open && setTransferringStudent(null)}
-          studentName={`${transferringStudent.firstname} ${transferringStudent.lastname}`}
-          currentClassName={transferringStudent.className ?? ""}
-          currentClassTypeId={sessions.find(s => s.id === transferringStudent.classSessionId)?.class.classType.id}
-          sessions={sessions
-            .filter(s => s.id !== transferringStudent.classSessionId)
-            .map(s => {
-              const trackSuffix = s.class.track ? ` — ${s.class.track.code}` : '';
-              return {
-                id: s.id,
-                label: `${s.class.classType.name} ${s.class.letter}${trackSuffix}`,
-                classTypeId: s.class.classType.id,
-              };
-            })}
-          submitting={transferSubmitting}
-          onSubmit={handleTransfer}
         />
       )}
 
@@ -1246,20 +1273,25 @@ export default function StudentsManagementPage() {
           open={!!photoTarget}
           onOpenChange={(o) => !o && setPhotoTarget(null)}
           studentId={photoTarget.studentId}
-          userId={photoTarget.userId}
           studentName={`${photoTarget.firstname} ${photoTarget.lastname}`.trim()}
           studentCode={photoTarget.studentCode}
           academicYearId={year.id}
-          academicYearName={year.name}
+          academicYearLabel={year.yearString}
           currentPhotoUrl={photoTarget.promotionPhotoUrl ?? null}
-          onUploaded={(url) => {
+          onUploaded={(envoi) => {
+            // R3 : l'avatar suit la photo de profil RENDUE par le serveur.
             setStudents((prev) =>
               prev.map((s) =>
                 s.studentId === photoTarget.studentId
-                  ? { ...s, promotionPhotoUrl: url, profilePhoto: url }
+                  ? {
+                      ...s,
+                      promotionPhotoUrl: envoi.academicYearId === year.id ? envoi.photoUrl : s.promotionPhotoUrl,
+                      profilePhoto: envoi.photoDeProfil ?? s.profilePhoto,
+                    }
                   : s
               )
             )
+            void chargerRenouvellements()
           }}
         />
       )}

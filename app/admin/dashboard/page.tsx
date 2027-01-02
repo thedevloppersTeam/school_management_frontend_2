@@ -25,7 +25,6 @@ import {
   UsersIcon,
 } from "lucide-react";
 import {
-  fetchActiveAcademicYear,
   fetchClassSessions,
   fetchEnrollmentCount,
   fetchSteps,
@@ -36,6 +35,14 @@ import {
 } from "@/lib/api/dashboard";
 import { clientFetch as apiFetch } from "@/lib/client-fetch";
 import { toMessage } from "@/lib/errors";
+import {
+  loadDashboardData,
+  type DashboardApi,
+  type DashboardExtraData,
+} from "@/lib/dashboard/load-dashboard";
+import { yearStatusLabel } from "@/lib/dashboard/year-status-label";
+import { countTileValue, partialDataMessage } from "@/lib/dashboard/labels";
+import { useAcademicYearContext } from "@/lib/contexts/academic-year-context";
 import {
   Card,
   CardContent,
@@ -50,6 +57,8 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
+import { CPMSLDashboardCalendar } from "@/components/school/cpmsl-dashboard-calendar";
+import { CPMSLDashboardEvents } from "@/components/school/cpmsl-dashboard-events";
 
 type ChecklistStatus =
   | "Terminé"
@@ -59,30 +68,6 @@ type ChecklistStatus =
   | "Bloquant";
 
 type LoadState = "loading" | "ready" | "error";
-
-interface SubjectRow {
-  id: string;
-}
-
-interface ClassSubjectRow {
-  id: string;
-}
-
-interface ArchiveRow {
-  id: string;
-}
-
-interface AssignmentSummary {
-  totalAssigned: number;
-  sessionsWithSubjects: number;
-  checkedSessions: number;
-}
-
-interface DashboardExtraData {
-  subjectCount: number | null;
-  assignmentSummary: AssignmentSummary | null;
-  archiveCount: number | null;
-}
 
 interface SummaryCardItem {
   label: string;
@@ -110,6 +95,21 @@ const EMPTY_EXTRA_DATA: DashboardExtraData = {
   subjectCount: null,
   assignmentSummary: null,
   archiveCount: null,
+};
+
+/**
+ * Les appels du tableau de bord, injectés dans l'orchestration
+ * (lib/dashboard/load-dashboard.ts) : dépendances minimales, 6 en vol au plus.
+ */
+const DASHBOARD_API: DashboardApi<ClassSession, AcademicYearStep> = {
+  fetchSteps,
+  fetchClassSessions,
+  fetchEnrollmentCount,
+  fetchSubjects: () => apiFetch<unknown>("/api/subjects"),
+  fetchArchives: (academicYearId) =>
+    apiFetch<unknown>(`/api/bulletin-archives?academicYearId=${academicYearId}`),
+  fetchClassSubjects: (classSessionId) =>
+    apiFetch<unknown[]>(`/api/class-subjects?classSessionId=${classSessionId}`),
 };
 
 const TIME_FORMAT = new Intl.DateTimeFormat("fr-FR", {
@@ -160,66 +160,12 @@ function countElapsedSteps(steps: AcademicYearStep[], now: number): number {
   }).length;
 }
 
-async function fetchDashboardExtraData(
-  year: AcademicYear,
-  sessions: ClassSession[],
-): Promise<DashboardExtraData> {
-  const [subjectsResult, archivesResult, assignmentsResult] =
-    await Promise.allSettled([
-      apiFetch<SubjectRow[]>("/api/subjects"),
-      apiFetch<ArchiveRow[]>(`/api/bulletin-archives?academicYearId=${year.id}`),
-      Promise.allSettled(
-        sessions.map((session) =>
-          apiFetch<ClassSubjectRow[]>(
-            `/api/class-subjects?classSessionId=${session.id}`,
-          ),
-        ),
-      ),
-    ]);
-
-  const subjectCount =
-    subjectsResult.status === "fulfilled" && Array.isArray(subjectsResult.value)
-      ? subjectsResult.value.length
-      : null;
-
-  const archiveCount =
-    archivesResult.status === "fulfilled" && Array.isArray(archivesResult.value)
-      ? archivesResult.value.length
-      : null;
-
-  let assignmentSummary: AssignmentSummary | null = null;
-  if (assignmentsResult.status === "fulfilled") {
-    const fulfilled = assignmentsResult.value.filter(
-      (result): result is PromiseFulfilledResult<ClassSubjectRow[]> =>
-        result.status === "fulfilled",
-    );
-
-    if (fulfilled.length > 0 || sessions.length === 0) {
-      assignmentSummary = {
-        totalAssigned: fulfilled.reduce(
-          (sum, result) => sum + result.value.length,
-          0,
-        ),
-        sessionsWithSubjects: fulfilled.filter(
-          (result) => result.value.length > 0,
-        ).length,
-        checkedSessions: fulfilled.length,
-      };
-    }
-  }
-
-  return {
-    subjectCount,
-    archiveCount,
-    assignmentSummary,
-  };
-}
-
 function buildChecklist(params: {
   activeYear: AcademicYear | null;
   steps: AcademicYearStep[];
   sessions: ClassSession[];
-  totalStudents: number;
+  /** `null` : au moins un comptage de salle a échoué, total inconnu. */
+  totalStudents: number | null;
   currentStep: AcademicYearStep | null;
   extraData: DashboardExtraData;
   routes: ReturnType<typeof getRouteSet>;
@@ -303,11 +249,21 @@ function buildChecklist(params: {
     },
     {
       label: "Élèves inscrits",
-      status: !activeYear ? "Bloquant" : totalStudents > 0 ? "Terminé" : "À faire",
+      // Total inconnu : ni « Terminé » ni « À faire », qui affirmeraient
+      // tous deux un nombre que l'écran n'a pas pu lire.
+      status: !activeYear
+        ? "Bloquant"
+        : totalStudents === null
+          ? "À vérifier"
+          : totalStudents > 0
+            ? "Terminé"
+            : "À faire",
       description:
-        totalStudents > 0
-          ? `${totalStudents} élève(s) inscrit(s).`
-          : "Aucun élève inscrit pour l’année scolaire active.",
+        totalStudents === null
+          ? "Les effectifs n’ont pas pu être lus. Ouvrez l’écran Élèves pour les vérifier."
+          : totalStudents > 0
+            ? `${totalStudents} élève(s) inscrit(s).`
+            : "Aucun élève inscrit pour l’année scolaire active.",
       href: routes.students,
       actionLabel: "Inscrire",
     },
@@ -374,7 +330,7 @@ function ActiveYearCard({
         </div>
       </CardHeader>
       <Separator />
-      <CardContent className="grid gap-4 p-5 md:grid-cols-4">
+      <CardContent className="grid gap-4 p-6 md:grid-cols-4">
         <div className="md:col-span-2">
           <p className="text-xs font-medium uppercase text-muted-foreground">
             Année scolaire
@@ -388,7 +344,7 @@ function ActiveYearCard({
               : "Commencez par créer ou activer une année scolaire."}
           </p>
         </div>
-        <StatusValue label="Statut" value={activeYear ? "Active" : "À faire"} />
+        <StatusValue label="Statut" value={yearStatusLabel(activeYear, lastUpdatedAt ?? undefined)} />
         <StatusValue
           label="Chiffres relevés à"
           value={lastUpdatedAt ? TIME_FORMAT.format(lastUpdatedAt) : "—"}
@@ -416,7 +372,7 @@ function SummaryCards({ items }: { items: SummaryCardItem[] }) {
         const Icon = item.icon;
         return (
           <Card key={item.label} className="border bg-card shadow-sm">
-            <CardContent className="p-5">
+            <CardContent className="p-6">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-muted-foreground">
@@ -441,7 +397,13 @@ function SummaryCards({ items }: { items: SummaryCardItem[] }) {
   );
 }
 
-function ProgressChecklist({ items }: { items: ChecklistItem[] }) {
+function ProgressChecklist({
+  items,
+  className,
+}: {
+  items: ChecklistItem[];
+  className?: string;
+}) {
   // Une ligne « À vérifier » signale une donnée que le serveur n'a pas fournie.
   // La compter dans le dénominateur rendrait 100 % inatteignable et le
   // pourcentage cesserait de vouloir dire quelque chose.
@@ -457,7 +419,7 @@ function ProgressChecklist({ items }: { items: ChecklistItem[] }) {
   const allDone = determinable.length > 0 && completed === determinable.length;
 
   return (
-    <Card className="border bg-card shadow-sm">
+    <Card className={cn("border bg-card shadow-sm", className)}>
       <CardHeader className="pb-3">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
@@ -543,7 +505,7 @@ function QuickLinks({ links }: { links: QuickLink[] }) {
         <CardDescription>Les quatre écrans du travail courant</CardDescription>
       </CardHeader>
       <Separator />
-      <CardContent className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <CardContent className="grid gap-3 p-4 sm:grid-cols-2">
         {links.map((link) => {
           const Icon = link.icon;
           return (
@@ -598,7 +560,8 @@ export default function AdminDashboardPage() {
   const [activeYear, setActiveYear] = useState<AcademicYear | null>(null);
   const [steps, setSteps] = useState<AcademicYearStep[]>([]);
   const [sessions, setSessions] = useState<ClassSession[]>([]);
-  const [totalStudents, setTotalStudents] = useState(0);
+  // `null` : au moins un comptage a échoué (lib/dashboard/students-total.ts).
+  const [totalStudents, setTotalStudents] = useState<number | null>(0);
   const [extraData, setExtraData] =
     useState<DashboardExtraData>(EMPTY_EXTRA_DATA);
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -606,112 +569,92 @@ export default function AdminDashboardPage() {
   const [partialReasons, setPartialReasons] = useState<string[]>([]);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
 
-  // Une requête plus ancienne ne doit jamais écraser une plus récente : le
-  // bouton « Réessayer » peut relancer un chargement pendant qu'un autre court.
-  const requestIdRef = useRef(0);
+  const { activeYear: contextYear, loading: yearLoading, refresh: refreshActiveYear } =
+    useAcademicYearContext();
 
-  // Aucun setState synchrone ici : la fonction est appelée depuis un effet, et
-  // tout état visible n'est écrit qu'après le premier `await`. La remise à zéro
-  // avant chargement appartient à `reload`, que seuls les boutons déclenchent.
-  const loadDashboard = useCallback(async () => {
-    const requestId = ++requestIdRef.current;
-    const isStale = () => requestIdRef.current !== requestId;
+  // Incrémenté par « Actualiser » / « Réessayer » : relance le chargement même
+  // quand `refresh()` rend la même année (ou échoue et garde l'ancienne).
+  const [reloadToken, setReloadToken] = useState(0);
 
-    try {
-      const year = await fetchActiveAcademicYear();
-      if (isStale()) return;
-      setActiveYear(year);
-      setErrorMessage(null);
+  // Dernière année lue dans le contexte, pour l'effet de chargement ci-dessous.
+  // L'effet dépend de son IDENTIFIANT, pas de l'objet : `refresh()` rend un
+  // nouvel objet à chaque relecture, ce qui doublerait le chargement avec
+  // `reloadToken`.
+  const contextYearRef = useRef(contextYear);
+  useEffect(() => {
+    contextYearRef.current = contextYear;
+  }, [contextYear]);
+  const contextYearId = contextYear?.id ?? null;
 
-      if (!year) {
-        setSteps([]);
-        setSessions([]);
-        setTotalStudents(0);
-        setExtraData(EMPTY_EXTRA_DATA);
+  /**
+   * Charge les données de l'année et les écrit dans l'état.
+   *
+   * Corrige `react-hooks/set-state-in-effect` sans le désactiver : TOUS les
+   * `setState` viennent après le premier `await` — y compris le cas « aucune
+   * année », qui attend une promesse déjà résolue. L'effet ne fait donc que
+   * lancer un callback asynchrone, et aucun rendu en cascade ne part de son
+   * corps.
+   *
+   * `signal` est annulé par le nettoyage de l'effet (changement d'année,
+   * actualisation, démontage) : une réponse de l'ancienne année n'écrit
+   * jamais dans l'état de la nouvelle.
+   */
+  const runLoad = useCallback(
+    async (year: AcademicYear | null, signal: AbortSignal) => {
+      try {
+        const result = await (year
+          ? loadDashboardData(year.id, DASHBOARD_API, { signal })
+          : Promise.resolve(null));
+        if (signal.aborted) return;
+
+        setActiveYear(year);
+        setErrorMessage(null);
+        if (result) {
+          setSteps(result.steps);
+          setSessions(result.sessions);
+          setTotalStudents(result.totalStudents);
+          setExtraData(result.extra);
+          setPartialReasons(result.partialReasons);
+        } else {
+          setSteps([]);
+          setSessions([]);
+          setTotalStudents(0);
+          setExtraData(EMPTY_EXTRA_DATA);
+          setPartialReasons([]);
+        }
         setLastUpdatedAt(new Date());
         setLoadState("ready");
-        return;
+      } catch (err) {
+        if (signal.aborted) return;
+        // Surtout : on ne vide RIEN. Une panne de lecture n'est pas une perte de
+        // données, et l'écran ne doit jamais laisser croire le contraire.
+        setActiveYear(year);
+        setErrorMessage(toMessage(err));
+        setLoadState("error");
       }
-
-      const [stepsData, sessionsData] = await Promise.all([
-        fetchSteps(year.id),
-        fetchClassSessions(year.id),
-      ]);
-
-      if (isStale()) return;
-      const orderedSteps = [...stepsData].sort(
-        (a, b) => a.stepNumber - b.stepNumber,
-      );
-      setSteps(orderedSteps);
-      setSessions(sessionsData);
-
-      const counts = await Promise.allSettled(
-        sessionsData.map(async (session) => ({
-          sessionId: session.id,
-          studentCount: await fetchEnrollmentCount(session.id),
-        })),
-      );
-
-      if (isStale()) return;
-      const fulfilledCounts = counts
-        .filter(
-          (
-            result,
-          ): result is PromiseFulfilledResult<{
-            sessionId: string;
-            studentCount: number;
-          }> => result.status === "fulfilled",
-        )
-        .map((result) => result.value);
-      setTotalStudents(
-        fulfilledCounts.reduce((sum, stat) => sum + stat.studentCount, 0),
-      );
-
-      const reasons: string[] = [];
-      if (fulfilledCounts.length !== sessionsData.length) {
-        const missing = sessionsData.length - fulfilledCounts.length;
-        reasons.push(`les effectifs de ${missing} classe(s)`);
-      }
-
-      const dashboardExtra = await fetchDashboardExtraData(year, sessionsData);
-      if (isStale()) return;
-      setExtraData(dashboardExtra);
-
-      if (dashboardExtra.subjectCount === null) {
-        reasons.push("le compteur des matières");
-      }
-      if (dashboardExtra.assignmentSummary === null) {
-        reasons.push("les affectations matières / classes");
-      }
-      if (dashboardExtra.archiveCount === null) {
-        reasons.push("le compteur des bulletins archivés");
-      }
-
-      setPartialReasons(reasons);
-      setLastUpdatedAt(new Date());
-      setLoadState("ready");
-    } catch (err) {
-      if (isStale()) return;
-      // Surtout : on ne vide RIEN. Une panne de lecture n'est pas une perte de
-      // données, et l'écran ne doit jamais laisser croire le contraire.
-      setErrorMessage(toMessage(err));
-      setLoadState("error");
-    }
-  }, []);
+    },
+    [],
+  );
 
   const reload = useCallback(() => {
     setLoadState("loading");
     setErrorMessage(null);
     setPartialReasons([]);
-    void loadDashboard();
-  }, [loadDashboard]);
+    // Relit l'annee AVANT le reste : sans ca, le bouton rechargerait tout
+    // sauf l'annee, qui viendrait du cache du contexte.
+    void refreshActiveYear().then(() => setReloadToken((t) => t + 1));
+  }, [refreshActiveYear]);
 
   useEffect(() => {
-    void loadDashboard();
-    return () => {
-      requestIdRef.current += 1;
-    };
-  }, [loadDashboard]);
+    // `yearLoading` garde l'appel : partir avec `contextYear` a null ferait
+    // afficher « aucune annee active » alors que la reponse est en vol.
+    if (yearLoading) return;
+    const controller = new AbortController();
+    void runLoad(contextYearRef.current, controller.signal);
+    return () => controller.abort();
+    // `contextYearId` et `reloadToken` sont les DÉCLENCHEURS : l'année lue
+    // vient de `contextYearRef`, à jour avant cet effet (déclaré plus haut).
+  }, [runLoad, yearLoading, contextYearId, reloadToken]);
 
   const routes = useMemo(() => getRouteSet(activeYear), [activeYear]);
   const currentStep = useMemo(() => getCurrentStep(steps), [steps]);
@@ -730,7 +673,8 @@ export default function AdminDashboardPage() {
     () => [
       {
         label: "Élèves",
-        value: totalStudents,
+        // Jamais 0 ni un sous-total quand un comptage manque.
+        value: totalStudents ?? "indisponible",
         description: "Inscrits dans l’année scolaire active",
         icon: UsersIcon,
       },
@@ -742,18 +686,18 @@ export default function AdminDashboardPage() {
       },
       {
         label: "Matières",
-        value: extraData.subjectCount ?? "À vérifier",
+        value: countTileValue(extraData.subjectCount, activeYear !== null),
         description: "Matières configurées",
         icon: ClipboardEditIcon,
       },
       {
         label: "Bulletins archivés",
-        value: extraData.archiveCount ?? "À vérifier",
+        value: countTileValue(extraData.archiveCount, activeYear !== null),
         description: "Pour l’année scolaire active",
         icon: FileTextIcon,
       },
     ],
-    [extraData.archiveCount, extraData.subjectCount, sessions.length, totalStudents],
+    [activeYear, extraData.archiveCount, extraData.subjectCount, sessions.length, totalStudents],
   );
 
   const checklist = useMemo(
@@ -800,26 +744,6 @@ export default function AdminDashboardPage() {
     [routes],
   );
 
-  if (loadState === "loading") {
-    return (
-      <div className="space-y-6" role="status" aria-live="polite" aria-busy>
-        <span className="sr-only">Chargement du tableau de bord…</span>
-        <div className="space-y-1">
-          <Skeleton className="h-9 w-80" />
-          <Skeleton className="h-5 w-72" />
-        </div>
-        <Skeleton className="h-44 rounded-xl" />
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((item) => (
-            <Skeleton key={item} className="h-[132px] rounded-xl" />
-          ))}
-        </div>
-        <Skeleton className="h-24 rounded-xl" />
-        <Skeleton className="h-96 rounded-xl" />
-      </div>
-    );
-  }
-
   if (loadState === "error") {
     return (
       <div className="space-y-6">
@@ -849,8 +773,31 @@ export default function AdminDashboardPage() {
     );
   }
 
+  const loading = loadState === "loading";
+
+  // « Chargement » et « prêt » partagent UN SEUL arbre : la grille des deux
+  // colonnes occupe la même place dans les deux états. Les widgets du
+  // calendrier et des événements y sont montés dès que l'année active est
+  // connue (contexte), sans attendre le reste du chargement, et ne sont pas
+  // remontés — donc pas rechargés — quand la page passe à « prêt ».
   return (
     <div className="space-y-6">
+      {loading ? (
+        <div className="space-y-6" role="status" aria-live="polite" aria-busy>
+          <span className="sr-only">Chargement du tableau de bord…</span>
+          <div className="space-y-1">
+            <Skeleton className="h-9 w-80" />
+            <Skeleton className="h-5 w-72" />
+          </div>
+          <Skeleton className="h-44 rounded-xl" />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[1, 2, 3, 4].map((item) => (
+              <Skeleton key={item} className="h-[140px] rounded-xl" />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <PageHeading activeYear={activeYear} />
         <Button
@@ -873,8 +820,14 @@ export default function AdminDashboardPage() {
           <InfoIcon className="h-4 w-4 !text-info-ink" />
           <AlertTitle>Données partielles</AlertTitle>
           <AlertDescription>
-            Le serveur n’a pas renvoyé {partialReasons.join(", ")}. Les lignes
-            concernées affichent « À vérifier ».
+            {/* Variante choisie sur les valeurs reçues, pas sur le texte des
+                raisons : `null` = donnée manquante. */}
+            {partialDataMessage(partialReasons, {
+              students: totalStudents === null,
+              subjects: extraData.subjectCount === null,
+              archives: extraData.archiveCount === null,
+              assignments: extraData.assignmentSummary === null,
+            })}
           </AlertDescription>
         </Alert>
       )}
@@ -905,7 +858,7 @@ export default function AdminDashboardPage() {
 
       {steps.length > 0 && (
         <Card className="border bg-card shadow-sm">
-          <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:gap-6">
+          <CardContent className="flex flex-col gap-3 p-6 sm:flex-row sm:items-center sm:gap-6">
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10">
                 <CircleDashedIcon className="h-4 w-4 text-primary" />
@@ -939,10 +892,65 @@ export default function AdminDashboardPage() {
           </CardContent>
         </Card>
       )}
+        </>
+      )}
 
-      <ProgressChecklist items={checklist} />
-
-      <QuickLinks links={quickLinks} />
+      {/* Deux colonnes de même hauteur : l'accès rapide et la préparation de
+          l'année à gauche ; les événements et le calendrier de l'école à
+          droite. Une carte par colonne s'étire (`flex-1`) jusqu'au bas de la
+          plus haute : la préparation à gauche, les événements à droite — le
+          calendrier garde sa taille naturelle. Empilées sous `xl` (1280 px) :
+          à 1024 px, la colonne de gauche ne ferait que ~296 px à côté des
+          384 px de droite. Le squelette de chargement suit la même règle. */}
+      <div
+        className={cn(
+          "grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]",
+          loading && "items-start",
+        )}
+      >
+        {/* Titres de colonne pour les lecteurs d'écran : sans eux, la page
+            passe du h1 aux h3 des cartes. `sr-only` est en position absolue,
+            hors du flux flex : il n'ajoute aucun espacement à la colonne.
+            Le squelette de chargement reste sans titre. */}
+        <div className="flex min-w-0 flex-col gap-6">
+          {loading ? (
+            <>
+              <Skeleton className="h-40 rounded-xl" />
+              <Skeleton className="h-96 rounded-xl" />
+            </>
+          ) : (
+            <>
+              <h2 className="sr-only">Accès rapide et préparation de l’année</h2>
+              <QuickLinks links={quickLinks} />
+              <ProgressChecklist items={checklist} className="flex-1" />
+            </>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          {!loading && <h2 className="sr-only">Événements et calendrier de l’école</h2>}
+          {yearLoading ? (
+            <>
+              <Skeleton className="h-48 rounded-xl" />
+              <Skeleton className="h-96 rounded-xl" />
+            </>
+          ) : (
+            <>
+              {/* Année du CONTEXTE : connue avant la fin du chargement de la
+                  page. `key` : changer d'année active remet les deux cartes en
+                  chargement. */}
+              <CPMSLDashboardEvents
+                key={`events-${contextYear?.id ?? "aucune"}`}
+                activeYear={contextYear}
+                className="flex-1"
+              />
+              <CPMSLDashboardCalendar
+                key={`calendar-${contextYear?.id ?? "aucune"}`}
+                activeYear={contextYear}
+              />
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

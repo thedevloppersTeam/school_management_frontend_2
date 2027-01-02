@@ -87,7 +87,8 @@ export type RateLimitResult = {
 };
 
 /**
- * Vérifie si une requête identifiée par `ip` peut passer pour la config donnée.
+ * Vérifie si une requête identifiée par `ip` peut passer pour la config donnée,
+ * et la compte si elle passe.
  *
  * Algo : sliding window log
  *  1. Récupère les timestamps des requêtes précédentes pour cette IP
@@ -98,6 +99,36 @@ export type RateLimitResult = {
 export function checkRateLimit(
   ip: string,
   config: RateLimitConfig,
+): RateLimitResult {
+  return evaluer(ip, config, true);
+}
+
+/**
+ * Comme checkRateLimit, sans rien compter : la connexion consulte la limite
+ * avant d'appeler le serveur, et ne compte qu'un refus (Q7, 2026-12-28).
+ */
+export function consulterLimite(
+  ip: string,
+  config: RateLimitConfig,
+): RateLimitResult {
+  return evaluer(ip, config, false);
+}
+
+/** Compte une tentative refusée pour `ip`. */
+export function enregistrerTentative(ip: string, config: RateLimitConfig): void {
+  startGC();
+  const key = `${config.name}:${ip}`;
+  if (buckets.size >= MAX_TRACKED_IPS && !buckets.has(key)) return;
+  const windowStart = Date.now() - config.windowMs;
+  const inWindow = (buckets.get(key) ?? []).filter((t) => t > windowStart);
+  inWindow.push(Date.now());
+  buckets.set(key, inWindow);
+}
+
+function evaluer(
+  ip: string,
+  config: RateLimitConfig,
+  compter: boolean,
 ): RateLimitResult {
   startGC();
 
@@ -140,12 +171,12 @@ export function checkRateLimit(
     };
   }
 
-  // Autorisé : ajoute le timestamp actuel
-  inWindow.push(now);
-  buckets.set(key, inWindow);
+  // Autorisé : ajoute le timestamp actuel (sauf simple consultation)
+  if (compter) inWindow.push(now);
+  if (inWindow.length > 0) buckets.set(key, inWindow);
 
   // Calcule le reset : le plus vieux timestamp + windowMs
-  const oldestTs = inWindow[0];
+  const oldestTs = inWindow[0] ?? now;
   const resetAt = Math.floor((oldestTs + config.windowMs) / 1000);
 
   return {
@@ -206,13 +237,16 @@ export function buildRateLimitHeaders(
  * Configurations prédéfinies pour CPMSL.
  *
  * Pourquoi ces valeurs :
- *  - login : 5 essais / 15 min / IP → laisse retry humain mais bloque brute-force
+ *  - login : 30 mots de passe refusés / 15 min / IP (Q7, 2026-12-28 : seuls
+ *            les échecs comptent) → toute l'école sort probablement par une
+ *            seule adresse ; le serveur limite en plus les échecs par
+ *            identifiant
  *  - api   : 100 req / min / IP → autorise UI normale mais bloque scraping
  */
 export const RATE_LIMITS = {
   login: {
     name: "login",
-    max: 5,
+    max: 30,
     windowMs: 15 * 60 * 1000, // 15 minutes
   } satisfies RateLimitConfig,
 

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { setupJeuEssai, loginAsAdmin, JEU_ESSAI } from '../fixtures/jeu-essai';
+import { setupJeuEssai, loginAsAdmin, getAdminCredentials } from '../fixtures/jeu-essai';
 
 test.describe('Module AUTH — Authentification', () => {
   test.beforeEach(async () => {
@@ -8,9 +8,10 @@ test.describe('Module AUTH — Authentification', () => {
 
   test('AUTH-001 — Connexion valide avec identifiants corrects', async ({ page }) => {
     // Exigence(s): SR-001 | Priorite: MUST
+    const { username, password } = getAdminCredentials();
     await page.goto('/login');
-    await page.getByLabel(/nom d'utilisateur/i).fill(JEU_ESSAI.admin.email);
-    await page.getByLabel(/mot de passe/i).fill(JEU_ESSAI.admin.password);
+    await page.getByLabel(/nom d'utilisateur/i).fill(username);
+    await page.getByLabel(/mot de passe/i).fill(password);
     await page.getByRole('button', { name: /se connecter/i }).click();
     await expect(page).toHaveURL(/\/admin\/dashboard/, { timeout: 15000 });
     await expect(page.getByText(/tableau de bord/i)).toBeVisible();
@@ -18,15 +19,18 @@ test.describe('Module AUTH — Authentification', () => {
 
   test('AUTH-002 — Refus de connexion avec mot de passe incorrect', async ({ page }) => {
     // Exigence(s): SR-001 | Priorite: MUST
+    const { username } = getAdminCredentials();
     await page.goto('/login');
-    await page.getByLabel(/nom d'utilisateur/i).fill(JEU_ESSAI.admin.email);
+    await page.getByLabel(/nom d'utilisateur/i).fill(username);
     await page.getByLabel(/mot de passe/i).fill('MauvaisMotDePasse999!');
     await page.getByRole('button', { name: /se connecter/i }).click();
-    // Resultat attendu: message d'erreur visible, utilisateur reste sur /login
-    // Le backend renvoie "Invalid credentials" (anglais) ou "Identifiants incorrects"
+    // Resultat attendu: titre et texte exacts (lot A, point 7 du cadrage du
+    // 2026-12-28), jamais "session expiree", utilisateur reste sur /login
+    await expect(page.getByText('Connexion impossible', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(
-      page.getByText(/identifiants incorrects|invalid credentials|incorrect|erreur/i)
-    ).toBeVisible({ timeout: 10000 });
+      page.getByText("Le nom d'utilisateur ou le mot de passe est incorrect. Vérifiez-les, puis réessayez.", { exact: true })
+    ).toBeVisible();
+    await expect(page.getByText(/session a expiré/i)).toHaveCount(0);
     await expect(page).toHaveURL(/\/login/);
   });
 

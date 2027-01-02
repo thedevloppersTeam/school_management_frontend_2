@@ -1,4 +1,6 @@
-export type UserType = 'SYSTEM_ADMIN' | 'ADMIN' | 'TEACHER' | 'STUDENT' | 'PARENT'
+import { classerStatut } from '@/lib/session/reponse'
+
+export type UserType ='SYSTEM_ADMIN' | 'ADMIN' | 'TEACHER' | 'STUDENT' | 'PARENT'
 
 // Kept for backward compatibility with existing frontend code
 export type UserRole = 'admin' | 'teacher' | 'student' | 'parent'
@@ -28,14 +30,43 @@ export function getRoleRoute(type: UserType): string {
   }
 }
 
-export async function getMe(): Promise<AuthUser | null> {
+/**
+ * Lecture de GET /api/auth/me qui distingue la session expirée (401) du réseau
+ * coupé (TypeError, 502, 503, 504) : seul le 401 est une expiration. Ne rejette
+ * jamais. Sert aux gardes des coques et au signal d'activité.
+ */
+export type LectureMoi =
+  | { readonly statut: 'connecte'; readonly compte: AuthUser }
+  | { readonly statut: 'expiree' }
+  | { readonly statut: 'injoignable' }
+  | { readonly statut: 'refuse'; readonly status: number }
+
+export async function lireMoi(): Promise<LectureMoi> {
+  let res: Response
   try {
-    const res = await fetch('/api/auth/me', { credentials: 'include' })
-    if (!res.ok) return null
-    return await res.json()
+    res = await fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
   } catch {
-    return null
+    return { statut: 'injoignable' }
   }
+  switch (classerStatut(res.status)) {
+    case 'ok':
+      try {
+        return { statut: 'connecte', compte: (await res.json()) as AuthUser }
+      } catch {
+        return { statut: 'injoignable' }
+      }
+    case 'expiree':
+      return { statut: 'expiree' }
+    case 'reseau':
+      return { statut: 'injoignable' }
+    default:
+      return { statut: 'refuse', status: res.status }
+  }
+}
+
+export async function getMe(): Promise<AuthUser | null> {
+  const lecture = await lireMoi()
+  return lecture.statut === 'connecte' ? lecture.compte : null
 }
 
 export async function logout(): Promise<void> {

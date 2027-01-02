@@ -5,7 +5,8 @@
  *
  * Features :
  *  - credentials: 'include' par défaut (envoie les cookies de session)
- *  - Redirect auto vers /login sur 401 (FF7)
+ *  - Sur 401 : verrouillage par la garde de session si elle est montée (lot A),
+ *    sinon redirect vers /login (FF7). Jamais pour /api/auth/*.
  *  - Extraction du message d'erreur depuis le body (data.message / data.error)
  *  - Type-safe via generics
  *  - Classe d'erreur dédiée avec status + path
@@ -32,11 +33,15 @@
  *    Pour le serveur, utiliser backendFetch de lib/backend.ts.
  */
 
+import { gardeMontee, signalerExpiration } from '@/lib/session/gestionnaire'
+
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly path: string,
-    message: string
+    message: string,
+    /** Corps JSON de la réponse d'erreur, quand il porte plus qu'un message (ex. errors[]). */
+    public readonly body?: unknown
   ) {
     super(message)
     this.name = 'ApiError'
@@ -72,6 +77,16 @@ async function handleUnauthorized(): Promise<void> {
   window.location.href = '/login?expired=1'
 }
 
+/**
+ * Routes d'authentification : leur 401 est une réponse (mot de passe faux à la
+ * connexion, à la reconnexion), jamais une session expirée. Testé sur le
+ * chemin de la REQUÊTE, pas sur la page : la fenêtre de reconnexion appelle
+ * /api/auth/login depuis une page protégée.
+ */
+function estRouteDAuthentification(path: string): boolean {
+  return path.startsWith('/api/auth/')
+}
+
 export async function clientFetch<T>(
   path: string,
   options?: RequestInit
@@ -81,33 +96,38 @@ export async function clientFetch<T>(
     ...options,
   })
 
-  // FF7 — Session expirée : purge du cookie puis redirect vers /login
-  if (res.status === 401 && typeof window !== 'undefined') {
-    void handleUnauthorized()
-    throw new ApiError(401, path, 'Unauthorized — redirecting to login')
-  }
-
   // Parse du body (même en cas d'erreur pour extraire data.message)
   const text = await res.text()
   const data = text ? tryParseJson(text) : null
 
+  // Session expirée (lot A) : sous une coque, la garde de session verrouille
+  // l'onglet et garde la saisie en mémoire (fenêtre de reconnexion). Sans
+  // garde montée, l'ancienne sortie vers /login (FF7).
+  if (res.status === 401 && typeof window !== 'undefined' && !estRouteDAuthentification(path)) {
+    if (gardeMontee()) signalerExpiration()
+    else void handleUnauthorized()
+    throw new ApiError(401, path, 'Session expirée', data)
+  }
+
   if (!res.ok) {
-    const backendMessage =
-      (data && typeof data === 'object' && 'message' in data && typeof (data as any).message === 'string'
-        ? (data as any).message
-        : null) ??
-      (data && typeof data === 'object' && 'error' in data && typeof (data as any).error === 'string'
-        ? (data as any).error
-        : null)
+    const backendMessage = champTexte(data, 'message') ?? champTexte(data, 'error')
 
     throw new ApiError(
       res.status,
       path,
-      backendMessage ?? `API error ${res.status}`
+      backendMessage ?? `API error ${res.status}`,
+      data
     )
   }
 
   return data as T
+}
+
+/** `data.message` ou `data.error` quand c'est une chaîne, sinon null. */
+function champTexte(data: unknown, nom: 'message' | 'error'): string | null {
+  if (!data || typeof data !== 'object') return null
+  const valeur = (data as Record<string, unknown>)[nom]
+  return typeof valeur === 'string' ? valeur : null
 }
 
 function tryParseJson(text: string): unknown {

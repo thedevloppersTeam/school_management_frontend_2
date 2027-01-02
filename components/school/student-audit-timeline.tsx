@@ -14,6 +14,8 @@ import {
   type StudentAuditLogQuery,
   type StudentAuditLogRow,
 } from "@/lib/api/enrollment-corrections"
+import { phrasePhoto } from "@/lib/photos/journal"
+import { phraseNote } from "@/lib/grades/journal"
 
 // ── Helpers d'affichage ──────────────────────────────────────────────────────
 
@@ -36,10 +38,13 @@ function assignmentLabel(part?: { className?: string; trackName?: string | null 
 }
 
 /**
- * Phrase de la ligne, après le nom de l'élève. Seule ASSIGNMENT_CORRECTED est
- * écrite à ce jour ; les autres gestes retombent sur leur libellé seul.
+ * Phrase de la ligne, après le nom de l'élève : ASSIGNMENT_CORRECTED, gestes
+ * photo (avec leur année), notes ajoutées, modifiées ou supprimées. Les autres
+ * gestes retombent sur leur libellé seul.
  */
 function describe(log: StudentAuditLogRow): string | null {
+  const phrase = phrasePhoto(log) ?? phraseNote(log)
+  if (phrase) return phrase
   if (log.action !== "ASSIGNMENT_CORRECTED" || !log.details) return null
 
   const { from, to, gradesDeleted, gradesMoved } = log.details
@@ -59,7 +64,13 @@ function describe(log: StudentAuditLogRow): string | null {
 // ── Ligne ────────────────────────────────────────────────────────────────────
 
 function TimelineRow({ log }: { log: StudentAuditLogRow }) {
-  const studentName = `${log.student.user.firstname} ${log.student.user.lastname}`
+  // Le journal n'a plus l'eleve pour sujet unique : une ligne peut porter un
+  // geste de structure (creation d'annee, de salle), et `student` y est nul.
+  // L'acces direct faisait tomber toute la chronologie sur une seule ligne
+  // sans eleve.
+  const studentName = log.student?.user
+    ? `${log.student.user.firstname} ${log.student.user.lastname}`
+    : "—"
   const sentence = describe(log)
   const deletedCount = Array.isArray(log.details?.gradesDeleted)
     ? log.details!.gradesDeleted!.length
