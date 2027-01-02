@@ -371,7 +371,8 @@ function useSchoolSettings() {
    * rechargement.
    */
   const loadCalendar = useCallback(async (yearId: string): Promise<boolean> => {
-    setLectureCalendrier("chargement")
+    // Une relecture garde la liste affichée ; seul un échec précédent la remplace.
+    setLectureCalendrier((etat) => (etat === "erreur" ? "chargement" : etat))
     try {
       const [h, e] = await Promise.all([
         apiFetch<Holiday[]>(`/api/academic-years/${yearId}/holidays`),
@@ -509,7 +510,7 @@ function useSchoolSettings() {
         title: successTitle,
         description: relu
           ? undefined
-          : "L'enregistrement est fait, mais la liste n'a pas pu être relue. Ne recommencez pas la saisie : relisez la liste.",
+          : "C'est fait, mais la liste n'a pas pu être relue. Ne recommencez pas : relisez la liste.",
       })
       return true
     } catch (err) {
